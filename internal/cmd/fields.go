@@ -315,7 +315,7 @@ func buttons(flag string, vals []string) ([]any, error) {
 }
 
 var activityContentFields = []field{
-	{"template", "content.template", kString, "template: generic, timer (also accepted as countdown), steps, alert, gauge, timeline, board, log, media, approval, checklist"},
+	{"template", "content.template", kString, "template: generic, timer (also accepted as countdown), steps, alert, gauge, timeline, board, log, media, approval, checklist, code, queue"},
 	{"text", "content.state", kString, "status text on the card (content.state)"},
 	{"subtitle", "content.subtitle", kString, "secondary line"},
 	{"progress", "content.progress", kNumber, "progress from 0 to 1"},
@@ -398,6 +398,7 @@ var widgetContentFields = []field{
 	{"color", "content.accent_color", kString, "accent color: a name or #RRGGBB"},
 	{"min", "content.min_value", kNumber, "range minimum"},
 	{"max", "content.max_value", kNumber, "range maximum"},
+	{"segments", "content.segments", kInt, "progress and gauge templates: cut the bar or the ring into 2 to 10 equal parts (gauge default: four quarters)"},
 	{"severity", "content.severity", kString, "status severity"},
 	{"trend", "content.trend", kString, "trend arrow: up, down, flat"},
 }

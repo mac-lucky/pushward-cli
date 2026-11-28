@@ -105,6 +105,9 @@ func TestWidgetFieldsInSpec(t *testing.T) {
 			t.Errorf("--%s sets content.%s, which WidgetContent does not have", f.flag, key)
 		}
 	}
+	if props["checks"] == nil {
+		t.Error("--check sets content.checks, which WidgetContent does not have")
+	}
 }
 
 // TestNotificationFieldsInSpec does the same for the notification flags that

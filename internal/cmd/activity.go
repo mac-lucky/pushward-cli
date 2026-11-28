@@ -45,6 +45,7 @@ The usual flow is start, a few updates, then end:
 		newActivityStartCmd(a),
 		newActivityEndCmd(a),
 		newActivityWaitCmd(a),
+		codeCommand(a, "code <slug> <code>", "Show a code on a code Live Activity (same as pushward code)"),
 	)
 	return group(c)
 }
@@ -212,7 +213,8 @@ func newActivityUpdateCmd(a *App) *cobra.Command {
 keep their stored value, and null clears one.
 
   pushward activity update build --progress 0.6 --text "Linking"
-  pushward activity update build -F content.progress=0.6 -f content.state=Linking`,
+  pushward activity update build -F content.progress=0.6 -f content.state=Linking
+` + contentKeysHelp,
 		Args:        checkArgs,
 		Annotations: map[string]string{"operation": "updateActivity"},
 		RunE: func(cmd *cobra.Command, argv []string) error {
@@ -323,14 +325,10 @@ Starting a slug that already exists restarts it with the new content.
 --target-* go with the create, so a restart can change the target; a target
 in -f, -F or --data goes with the update instead, so use one or the other.
 
-  pushward activity start backup --name "Nightly backup" --text "Copying" --progress 0`,
+  pushward activity start backup --name "Nightly backup" --text "Copying" --progress 0
+` + contentKeysHelp,
 		Args: checkArgs,
 		RunE: func(cmd *cobra.Command, argv []string) error {
-			slug := argv[0]
-			create, err := collectFields(cmd, slices.Concat(activityLifecycleFields, targetFields), a.Now())
-			if err != nil {
-				return err
-			}
 			patch, err := collectFields(cmd, activityContentFields, a.Now())
 			if err != nil {
 				return err
@@ -338,29 +336,7 @@ in -f, -F or --data goes with the update instead, so use one or the other.
 			if err := addOptions(cmd, patch); err != nil {
 				return err
 			}
-			patch["state"] = "ongoing"
-			b, err := bf.build(a, patch)
-			if err != nil {
-				return err
-			}
-			if _, ok := b["target"]; ok && create["target"] != nil {
-				return usagef("use --target-* or a target in -f, -F or --data, not both")
-			}
-			if str(b, "content", "template") == "" {
-				if err := body.Set(b, "content.template", "generic"); err != nil {
-					return usagef("%v", err)
-				}
-			}
-			create["slug"] = slug
-			create["name"] = cmp.Or(name, slug)
-			if _, err := a.call(cmd.Context(), "createActivity", nil, nil, create); err != nil {
-				return err
-			}
-			resp, err := a.call(cmd.Context(), "updateActivity", map[string]string{"slug": slug}, nil, b)
-			if err != nil {
-				return err
-			}
-			return a.out().Printf(resp.Body, "started activity %s", slug)
+			return a.startActivity(cmd, argv[0], name, &bf, patch, map[string]any{"template": "generic"})
 		},
 	}
 	c.Flags().StringVar(&name, "name", "", "display name (default: the slug)")
@@ -368,6 +344,123 @@ in -f, -F or --data goes with the update instead, so use one or the other.
 	addFields(c, activityLifecycleFields)
 	addFields(c, targetFields)
 	addOptionFlag(c)
+	bf.register(c)
+	return c
+}
+
+// contentKeysHelp names the template keys that have no flag of their own.
+const contentKeysHelp = `
+Template keys without a flag go in with -f (string) and -F (typed):
+
+  gauge  -F 'content.thresholds=[{"value":21}]'
+         at most 4; one inside --min..--max is a target shown next to the
+         value (keep it out of --text), two or more only mark zones
+  code   -f content.code=WDJB-MJHT -f content.qr=<payload> --eta 15m
+         -F content.sensitive=true; pushward code does it in one go
+  queue  -F 'content.rows=[{"label":"api","status":"done"},{"label":"web","progress":0.4}]'
+         1 to 8 rows, status active (the default), pending, done or failed;
+         -f content.row_progress=ring, -f content.order=status,
+         -F content.auto_end=false
+
+The server writes the text and progress of code and queue cards. Those two
+need PushWard 1.34.0 on iOS or 1.8.0 on Android; older apps show a generic
+card.`
+
+// startActivity creates slug if needed, then sets it ongoing with patch and
+// the body flags layered on it. --target-* go with the create, so a restart
+// can change the target. fill sets the content keys the finished body leaves
+// out or empty.
+func (a *App) startActivity(cmd *cobra.Command, slug, name string, bf *bodyFlags, patch, fill map[string]any) error {
+	create, err := collectFields(cmd, slices.Concat(activityLifecycleFields, targetFields), a.Now())
+	if err != nil {
+		return err
+	}
+	patch["state"] = "ongoing"
+	b, err := bf.build(a, patch)
+	if err != nil {
+		return err
+	}
+	if _, ok := b["target"]; ok && create["target"] != nil {
+		return usagef("use --target-* or a target in -f, -F or --data, not both")
+	}
+	for k, v := range fill {
+		if str(b, "content", k) == "" {
+			if err := body.Set(b, "content."+k, v); err != nil {
+				return usagef("%v", err)
+			}
+		}
+	}
+	create["slug"] = slug
+	create["name"] = cmp.Or(name, slug)
+	if _, err := a.call(cmd.Context(), "createActivity", nil, nil, create); err != nil {
+		return err
+	}
+	resp, err := a.call(cmd.Context(), "updateActivity", map[string]string{"slug": slug}, nil, b)
+	if err != nil {
+		return err
+	}
+	return a.out().Printf(resp.Body, "started activity %s", slug)
+}
+
+// codeFields are pushward code's own flags. The server fills state,
+// progress, start_date and live_progress on a code card, so none is here.
+var codeFields = []field{
+	{"subtitle", "content.subtitle", kString, "secondary line, e.g. where to type the code; with --sensitive it is what alerts and older apps show"},
+	{"qr", "content.qr", kString, "payload the Lock Screen draws as a QR code beside the code (at most 84 bytes)"},
+	{"until", "content.end_date", kUnix, "when the code expires: RFC 3339, unix seconds, or a duration from now like 15m; the card counts down and the server ends it then"},
+	{"icon", "content.icon", kString, "SF Symbol name, or mdi:<name>"},
+	{"color", "content.accent_color", kString, "accent color: a name (green, red, ...) or #RRGGBB"},
+}
+
+func newCodeCmd(a *App) *cobra.Command {
+	return codeCommand(a, "code <slug> <code>", "Show a code to type on the Lock Screen and in the Dynamic Island")
+}
+
+func codeCommand(a *App, use, short string) *cobra.Command {
+	var bf bodyFlags
+	var name string
+	var sensitive bool
+	c := &cobra.Command{
+		Use:   use,
+		Short: short,
+		Long: `Show a one-line code (1 to 16 characters) on a code Live Activity: a
+device login code, a locker number, a one-time PIN. It starts the activity,
+or puts the new code on one that is already running.
+
+  pushward code gh-login WDJB-MJHT --name "GitHub login" \
+    --subtitle github.com/login/device --qr https://github.com/login/device --until 15m
+
+--until gives the code a deadline: the card counts down to it and the server
+ends the card then, so nothing has to run until it expires. --sensitive
+keeps the code off the locked Lock Screen, the watch and the Android status
+bar, and out of the start alert, which says --subtitle (else --name)
+instead; the Dynamic Island and the Mac still show it.
+
+Every run sets the code, --qr, --until and --sensitive afresh, and one left
+out is cleared, so a new code never inherits the last one's QR or deadline.
+--subtitle, --icon and --color keep their stored value when left out.
+
+Needs PushWard 1.34.0 on iOS or 1.8.0 on Android; older apps show the code
+(or with --sensitive the subtitle or name) on a generic card.`,
+		Args: checkArgs,
+		RunE: func(cmd *cobra.Command, argv []string) error {
+			patch, err := collectFields(cmd, codeFields, a.Now())
+			if err != nil {
+				return err
+			}
+			content := map[string]any{"template": "code", "code": argv[1]}
+			if sensitive {
+				content["sensitive"] = true
+			}
+			body.Merge(patch, map[string]any{"content": content})
+			return a.startActivity(cmd, argv[0], name, &bf, patch, map[string]any{"qr": nil, "end_date": nil, "sensitive": nil})
+		},
+	}
+	c.Flags().StringVar(&name, "name", "", "display name (default: the slug)")
+	c.Flags().BoolVar(&sensitive, "sensitive", false, "keep the code off the locked Lock Screen, the watch and alerts (the Dynamic Island still shows it)")
+	addFields(c, codeFields)
+	addFields(c, activityLifecycleFields)
+	addFields(c, targetFields)
 	bf.register(c)
 	return c
 }
@@ -398,8 +491,9 @@ showed.
 
 --status success|failure|cancelled sets the text, icon and color (the values
 of GitHub's job.status). --text, --icon and --color override them. Approval
-cards keep their question and icon. A checklist keeps its "2 of 3" count
-(the server writes that text) and ends in one step with the icon and color.`,
+cards keep their question and icon. A checklist or queue keeps its "2 of 3"
+count and a code card its code (the server writes that text), and they end
+in one step with the icon and color.`,
 		Args: checkArgs,
 		RunE: func(cmd *cobra.Command, argv []string) error {
 			slug := argv[0]
@@ -433,7 +527,8 @@ cards keep their question and icon. A checklist keeps its "2 of 3" count
 			}
 
 			stored, _ := current["content"].(map[string]any)
-			checklist := str(current, "content", "template") == "checklist"
+			// The server writes these templates' state ("2 of 3", the code).
+			serverText := slices.Contains([]string{"checklist", "queue", "code"}, str(current, "content", "template"))
 			first := map[string]any{}
 			if delta := endDelta(stored, status); delta != nil {
 				for k, v := range map[string]string{"state": text, "icon": icon, "accent_color": color} {
@@ -441,17 +536,16 @@ cards keep their question and icon. A checklist keeps its "2 of 3" count
 						delta[k] = v
 					}
 				}
-				if checklist {
-					// The server writes the count ("2 of 3") over state.
+				if serverText {
 					delete(delta, "state")
 				}
 				first["content"] = delta
 			}
 			body.Merge(first, extra)
 
-			// A checklist's final frame is only an icon and a colour, not
-			// worth holding the card for; they ride the end patch instead.
-			if displayTime > 0 && !checklist && frameChanges(first, stored) {
+			// Their final frame is then only an icon and a colour, not worth
+			// holding the card for; they ride the end patch instead.
+			if displayTime > 0 && !serverText && frameChanges(first, stored) {
 				first["state"] = "ongoing"
 				if _, err := a.call(ctx, "updateActivity", params, nil, first); err != nil {
 					return err

@@ -40,6 +40,7 @@ print the API response as JSON.`,
 
 	root.AddCommand(
 		newActivityCmd(a),
+		newCodeCmd(a),
 		newNotifyCmd(a),
 		newNotificationCmd(a),
 		newScheduleCmd(a),

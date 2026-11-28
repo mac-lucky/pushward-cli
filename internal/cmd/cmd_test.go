@@ -555,6 +555,24 @@ func TestActivityEndChecklist(t *testing.T) {
 	}
 }
 
+// The server writes a queue's count and a code card's code as their state
+// too, so they end like a checklist.
+func TestActivityEndServerText(t *testing.T) {
+	for tmpl, stored := range map[string]string{
+		"queue": `{"template":"queue","state":"1 of 2","rows":[{"label":"api","status":"done"},{"label":"web"}]}`,
+		"code":  `{"template":"code","code":"WDJB-MJHT","state":"WDJB-MJHT","end_date":1790000000}`,
+	} {
+		f, srv := newFake(t)
+		f.reply("GET /activities/a", 200, `{"slug":"a","state":"ongoing","content":`+stored+`}`)
+		f.reply("PATCH /activities/a", 200, `{"slug":"a","state":"ended"}`)
+		r := runCLI(t, srv, nil, "", "activity", "end", "a", "--status", "success", "--text", "Done")
+		want := `{"content":{"accent_color":"green","icon":"checkmark.circle.fill","template":"` + tmpl + `"},"state":"ended"}`
+		if r.code != 0 || len(f.calls) != 2 || mustJSON(t, f.calls[1].Body) != want || len(r.sleeps) != 0 {
+			t.Errorf("%s: exit %d calls %d sleeps %v body %s", tmpl, r.code, len(f.calls), r.sleeps, mustJSON(t, f.calls[len(f.calls)-1].Body))
+		}
+	}
+}
+
 func TestActivityEndMissing(t *testing.T) {
 	_, srv := newFake(t)
 	r := runCLI(t, srv, nil, "", "activity", "end", "gone")
@@ -601,11 +619,13 @@ func TestActivityWait(t *testing.T) {
 		t.Errorf("ended unanswered: exit %d (%s)", r.code, r.stderr)
 	}
 
-	f.reply("GET /activities/rel", 200, `{"slug":"rel","state":"ongoing","content":{"template":"generic"}}`)
-	before = len(f.calls)
-	r = runCLI(t, srv, nil, "", "activity", "wait", "rel")
-	if r.code != ExitError || !strings.Contains(r.stderr, `activity rel is template "generic", not approval or checklist`) || len(f.calls) != before+1 {
-		t.Errorf("generic: exit %d after %d calls (%s)", r.code, len(f.calls)-before, r.stderr)
+	for _, tmpl := range []string{"generic", "code", "queue"} {
+		f.reply("GET /activities/rel", 200, `{"slug":"rel","state":"ongoing","content":{"template":"`+tmpl+`"}}`)
+		before = len(f.calls)
+		r = runCLI(t, srv, nil, "", "activity", "wait", "rel")
+		if r.code != ExitError || !strings.Contains(r.stderr, `activity rel is template "`+tmpl+`", not approval or checklist`) || len(f.calls) != before+1 {
+			t.Errorf("%s: exit %d after %d calls (%s)", tmpl, r.code, len(f.calls)-before, r.stderr)
+		}
 	}
 }
 
@@ -716,10 +736,20 @@ func TestActivityWaitChecklistPreempted(t *testing.T) {
 
 func TestTemplateHelp(t *testing.T) {
 	_, srv := newFake(t)
-	for argv, want := range map[[2]string]string{{"activity", "update"}: "checklist", {"widget", "update"}: "heatmap"} {
-		r := runCLI(t, srv, nil, "", argv[0], argv[1], "--help")
-		if r.code != 0 || !strings.Contains(r.stdout, want) {
-			t.Errorf("%v --help: exit %d, no %s in %q", argv, r.code, want, r.stdout)
+	for _, tc := range []struct {
+		argv []string
+		want []string
+	}{
+		{[]string{"activity", "update"}, []string{"checklist, code, queue", "content.code=", "content.qr=", "content.sensitive=", "content.rows=", "content.row_progress=", "content.order=", "content.thresholds=", "at most 4", "1.34.0"}},
+		{[]string{"activity", "start"}, []string{"checklist, code, queue", "content.rows=", "content.thresholds="}},
+		{[]string{"widget", "update"}, []string{"heatmap", "--segments", "2 to 10", "--check", "label=severity", "--no-segments", "--no-checks"}},
+		{[]string{"widget", "create"}, []string{"--segments", "--check"}},
+	} {
+		r := runCLI(t, srv, nil, "", append(tc.argv, "--help")...)
+		for _, want := range tc.want {
+			if r.code != 0 || !strings.Contains(r.stdout, want) {
+				t.Errorf("%v --help: exit %d, no %s in %q", tc.argv, r.code, want, r.stdout)
+			}
 		}
 	}
 }
@@ -817,6 +847,69 @@ func TestWidgetStyle(t *testing.T) {
 	r = runCLI(t, srv, nil, "", "widget", "update", "cpu", "--style", "fancy")
 	if r.code != ExitError || !strings.Contains(r.stderr, "widget.content_invalid: "+msg) {
 		t.Errorf("422: exit %d %q", r.code, r.stderr)
+	}
+}
+
+func TestWidgetSegmentsAndChecks(t *testing.T) {
+	f, srv := newFake(t)
+	f.reply("POST /widgets", 201, `{"slug":"w"}`)
+	f.reply("PATCH /widgets/w", 200, `{"slug":"w"}`)
+	label32 := strings.Repeat("\u00e9", 32) // 32 characters, 64 bytes
+	for _, tc := range []struct {
+		argv []string
+		want string
+	}{
+		{[]string{"widget", "create", "w", "--template", "progress", "--value", "0.5", "--segments", "5"}, `{"content":{"segments":5,"template":"progress","value":0.5},"name":"w","slug":"w"}`},
+		{[]string{"widget", "update", "w", "--segments", "2"}, `{"content":{"segments":2}}`},
+		{[]string{"widget", "update", "w", "--segments", "10"}, `{"content":{"segments":10}}`},
+		{
+			[]string{"widget", "create", "w", "--template", "status", "--severity", "warning", "--stale-after", "15m", "--check", "Backups=success", "--check", "a=b=warning", "--check", label32 + "=critical"},
+			`{"content":{"checks":[{"label":"Backups","severity":"success"},{"label":"a=b","severity":"warning"},{"label":"` + label32 + `","severity":"critical"}],"severity":"warning","template":"status"},"name":"w","slug":"w","stale_after":900}`,
+		},
+		{[]string{"widget", "update", "w", "--check", "DNS=info"}, `{"content":{"checks":[{"label":"DNS","severity":"info"}]}}`},
+		{[]string{"widget", "update", "w", "--template", "value", "--no-segments", "--no-checks"}, `{"content":{"checks":null,"segments":null,"template":"value"}}`},
+	} {
+		n := len(f.calls)
+		if r := runCLI(t, srv, nil, "", tc.argv...); r.code != 0 {
+			t.Fatalf("%v: exit %d: %s", tc.argv, r.code, r.stderr)
+		}
+		if got := mustJSON(t, f.calls[n].Body); got != tc.want {
+			t.Errorf("%v:\n got  %s\n want %s", tc.argv, got, tc.want)
+		}
+	}
+
+	twenty := []string{"widget", "update", "w"}
+	for range 20 {
+		twenty = append(twenty, "--check", "x=success")
+	}
+	if r := runCLI(t, srv, nil, "", twenty...); r.code != 0 {
+		t.Errorf("20 checks: exit %d: %s", r.code, r.stderr)
+	}
+
+	for _, tc := range []struct {
+		argv []string
+		msg  string
+	}{
+		{[]string{"--segments", "1"}, "want 2 to 10, got 1"},
+		{[]string{"--segments", "11"}, "want 2 to 10, got 11"},
+		{[]string{"--segments", "four"}, "want an integer"},
+		{[]string{"--check", strings.Repeat("x", 33) + "=info"}, "33 characters, at most 32"},
+		{[]string{"--check", "Backups=ok"}, `got "ok"`},
+		{[]string{"--check", "Backups=Warning"}, `got "Warning"`},
+		{[]string{"--check", "Backups"}, "want label=severity"},
+		{[]string{"--check", " =info"}, "label is empty"},
+		{append(twenty[3:], "--check", "x=success"), "at most 20 checks, got 21"},
+		{[]string{"--no-segments", "--segments", "3"}, "--no-segments cannot be used with --segments"},
+		{[]string{"--no-checks", "--check", "a=info"}, "--no-checks cannot be used with --check"},
+	} {
+		n := len(f.calls)
+		r := runCLI(t, srv, nil, "", append([]string{"widget", "update", "w"}, tc.argv...)...)
+		if r.code != ExitUsage || !strings.Contains(r.stderr, tc.msg) || len(f.calls) != n {
+			t.Errorf("%v: exit %d %q, %d calls", tc.argv, r.code, r.stderr, len(f.calls)-n)
+		}
+	}
+	if r := runCLI(t, srv, nil, "", "widget", "create", "w", "--template", "status", "--check", "x=bad"); r.code != ExitUsage {
+		t.Errorf("create with a bad check: exit %d", r.code)
 	}
 }
 
