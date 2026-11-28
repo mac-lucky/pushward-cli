@@ -230,7 +230,9 @@ characters. The rows are replaced whole on every update, so send all of them. An
 only moves progress or values is a low-priority push the phone may bunch up; a new status,
 label or row goes out at once. `-f content.row_progress=ring` draws a ring beside each row
 instead of a bar under it, which fits one more row, and `-f content.order=status` puts failed
-rows first, then active, pending and done. One button fits under the rows (`--url`).
+rows first, then active, pending and done. Up to two buttons go under the rows: `--url` (or
+`content.url_action`) and `-F 'content.secondary_url_action={"title":"Logs","url":"https://ci.example.com"}'`.
+They take room on the Lock Screen, so fewer rows show there and the rest fold into "+N more".
 
 The server fills the "1 of 3" text and the overall progress, so leave `--text` and
 `--progress` out. Once every row is done it ends the card a few seconds later, or keeps it open
