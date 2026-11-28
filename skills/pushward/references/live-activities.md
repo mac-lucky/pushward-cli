@@ -1,9 +1,10 @@
 # Live Activity templates
 
-Every template takes `--text` (the status line), `--subtitle`, `--icon` (SF Symbol or
-`mdi:<name>`), `--color`, `--compact-label` (up to 4 characters for the Dynamic Island's leading
-slot) and `--compact-trailing-icon` or `--compact-trailing-label` for its trailing slot, and all
-but approval and checklist take `--url`. The rest differs per template. Every `start` below carries
+Every template takes `--text` (the status line; code, queue and checklist cards get theirs
+from the server), `--subtitle`, `--icon` (SF Symbol or `mdi:<name>`), `--color`,
+`--compact-label` (up to 4 characters for the Dynamic Island's leading slot) and
+`--compact-trailing-icon` or `--compact-trailing-label` for its trailing slot, and all but
+approval, checklist and code take `--url`. The rest differs per template. Every `start` below carries
 `--ended-ttl` for the reason in SKILL.md: ended activities otherwise count against the
 account's 50 for 30 days. Fields without a flag go in with `-F content.<field>=...`
 (typed) or `-f content.<field>=...` (string). Updates are merge patches: what you leave out keeps
@@ -89,6 +90,15 @@ pushward activity update agent-disk --value 74
 
 The server works out the bar from value, min and max.
 
+Up to 4 `thresholds` add marks, each a `value` with an optional `color` and `label`. A single
+threshold inside min..max is a target, drawn with an arrow next to the reading, so leave it out
+of `--text`; two or more only mark zones on the bar, and ones outside the range are not drawn.
+The marks need PushWard 1.34.0 on iOS or 1.8.0 on Android.
+
+```sh
+pushward activity update agent-disk -F 'content.thresholds=[{"value":90,"color":"red"}]'
+```
+
 ## timeline: a value over time
 
 ```sh
@@ -172,6 +182,51 @@ The server then leaves a complete list ongoing (the card reads "All done") until
 to change: another wait on it returns only when someone unticks a row. `-F content.auto_end=null`
 or `true` goes back to the default, and on a list that is already complete that ends it a few
 seconds later. Leaving the key out of an update keeps what is stored.
+
+## code: a code to type somewhere else
+
+```sh
+pushward code agent-gh-login WDJB-MJHT --name "GitHub login" --subtitle github.com/login/device \
+  --qr https://github.com/login/device --until 15m --ended-ttl 30m
+```
+
+One line of 1 to 16 characters, drawn as sent, spaces and dashes included. `--until` is the
+deadline: the card counts down to it and the server ends it then, so nothing else needs
+sending. `--qr` (at most 84 bytes) becomes a QR code beside the code on the Lock Screen; the
+Dynamic Island, the watch and Android leave it out. `--sensitive` hides the code while the
+phone is locked, keeps it off the watch and out of the start alert, which says `--subtitle`
+(else the name) instead; use it for anything that signs someone in. The card has no buttons
+and writes its own text, so `--url` and `--text` do not apply.
+
+Every `pushward code` run sets the code, `--qr`, `--until` and `--sensitive` afresh and clears
+whichever is left out, so a new code never carries the last one's QR or deadline; it takes
+`--ended-ttl` and the other `activity start` flags too. Send a new code only when it changes:
+each change is a high-priority push. Needs CLI 1.17.0, and PushWard 1.34.0 on iOS or 1.8.0 on
+Android to draw it; older apps show the code (with `--sensitive`, the subtitle or name) on a
+generic card.
+
+## queue: several jobs side by side
+
+```sh
+pushward activity start agent-ci --name CI --template queue --ended-ttl 30m \
+  -F 'content.rows=[{"label":"lint","status":"done"},{"label":"unit tests","progress":0.6,"value":"412/690"},{"label":"e2e","status":"pending"}]'
+pushward activity update agent-ci \
+  -F 'content.rows=[{"label":"lint","status":"done"},{"label":"unit tests","status":"done"},{"label":"e2e","status":"failed","value":"3 failed"}]'
+```
+
+1 to 8 rows, each with a `label` of up to 40 characters, a `status` (`active` when left out,
+`pending`, `done` or `failed`), an optional `progress` from 0 to 1 and a `value` of up to 16
+characters. The rows are replaced whole on every update, so send all of them. An update that
+only moves progress or values is a low-priority push the phone may bunch up; a new status,
+label or row goes out at once. `-f content.row_progress=ring` draws a ring beside each row
+instead of a bar under it, which fits one more row, and `-f content.order=status` puts failed
+rows first, then active, pending and done. One button fits under the rows (`--url`).
+
+The server fills the "1 of 3" text and the overall progress, so leave `--text` and
+`--progress` out. Once every row is done it ends the card a few seconds later, or keeps it open
+with `-F content.auto_end=false` as on a checklist. A failed row never counts as done, so a
+queue with a failure stays until you end it: `activity end --status failure`. Same app
+versions as code; older apps show the count on a generic card.
 
 ## media: a now-playing card
 

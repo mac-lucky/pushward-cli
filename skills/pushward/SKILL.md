@@ -19,7 +19,8 @@ Not installed: `brew install mac-lucky/tap/pushward`, or
 `go install github.com/mac-lucky/pushward-cli/cmd/pushward@latest`. Ask before installing.
 Everything below works on 1.2.0 and later; the organization target flags need 1.3.0 (1.5.0
 on widgets), encryption and `--ack` need 1.4.0, and `--snooze`, `notification answers` and
-`notification retract` need 1.8.0. `--open-url-on-tap` needs 1.15.0, `pushward mute` 1.16.0.
+`notification retract` need 1.8.0. `--open-url-on-tap` needs 1.15.0, `pushward mute` 1.16.0,
+and `pushward code` and the widget flags `--segments` and `--check` 1.17.0.
 
 `auth status` exiting 3 means no usable key. The user has to fix that themselves, in their own
 terminal: `pushward auth login` prompts for the `hlk_` integration key from the app's
@@ -48,6 +49,7 @@ whose slug starts with `agent-`, which is why the examples below use that prefix
 | to drop a notification that no longer applies | `pushward notification retract` with its `--collapse-id` |
 | to approve, pick an option, or type a reply | `pushward notify --action ...`, then `notification answer --wait`; or an approval Live Activity |
 | to watch a long task move | a Live Activity: `activity start`, a few `activity update`, `activity end` |
+| a code to type or show somewhere else (a device login, a pickup PIN) | `pushward code`, which counts down to `--until` |
 | a number they can glance at later (coverage, queue length, spend) | `pushward widget create` once, then `widget update` |
 | a reminder later or on a repeat | `pushward schedule create --in` / `--at` / `--cron` |
 | a report or log they will read at a desk | `pushward email send` (only to addresses they verified in the app) |
@@ -196,7 +198,8 @@ pushward activity end agent-auth-refactor --status success --text "Merged as 3f2
 - Update on milestones, not on every log line. Each update is a push, free accounts have a
   monthly update allowance (`pushward me` prints usage), and `activity start` costs two.
 - Use `generic` with `--progress 0.4` for one long job with a known fraction, `steps` for a
-  sequence. The other templates and their fields: [references/live-activities.md](references/live-activities.md).
+  sequence, `queue` for several jobs running side by side. The other templates and their
+  fields: [references/live-activities.md](references/live-activities.md).
 
 ## Widgets, schedules, email
 
@@ -227,6 +230,23 @@ an empty cell, unlike `0`. The array is replaced whole, so every update carries 
 iPhone, watch and Mac builds older than 1.6.0 are not sent the widget at all; later builds
 that predate the template, and every Android build that does not know it, show an "update
 the app" placeholder.
+
+For a few things that are each fine or not (backups, DNS, disk), a status widget draws one
+mark per check:
+
+```sh
+pushward widget create agent-health --name Health --template status --severity warning --label Services \
+  --stale-after 30m --check Backups=success --check DNS=success --check "Disk space=warning"
+```
+
+Each `--check` is `label=severity`: up to 20, the label at most 32 characters (VoiceOver and
+TalkBack read it and the app lists it; the widget draws only the mark) and the severity
+`success`, `info`, `warning` or `critical`, in lowercase. On `widget update` the checks you
+send replace all the stored ones. Set `--stale-after` with checks, so a source that stops
+reporting shows as stale instead of green. `--segments` (2 to 10) cuts a progress widget's bar
+or a gauge widget's ring into equal parts. A widget holding either moves to another template
+only with `--no-checks` or `--no-segments` in the same update. Apps older than PushWard 1.34.0
+on iOS or 1.8.0 on Android ignore both.
 
 A scheduled notification is held by the server, so nothing needs to keep running. Cron
 sends must be at least 15 minutes apart, and an account can have 25 pending. Keep the `id`
