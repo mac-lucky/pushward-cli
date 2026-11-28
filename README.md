@@ -116,9 +116,9 @@ pushward activity update deploy --step 2/3 --text Testing
 pushward activity end deploy --status success
 ```
 
-`activity end --status success|failure|cancelled` shows a final frame first (green check, red cross or grey stop, with the progress filled on success), holds it for `--display-time` (4s by default) and then ends the card, so the Lock Screen shows the outcome instead of a card that just vanishes. `--text`, `--icon` and `--color` override the preset. A checklist keeps its "2 of 3" count, which the server writes, and ends at once with the new icon and color.
+`activity end --status success|failure|cancelled` shows a final frame first (green check, red cross or grey stop, with the progress filled on success), holds it for `--display-time` (4s by default) and then ends the card, so the Lock Screen shows the outcome instead of a card that just vanishes. `--text`, `--icon` and `--color` override the preset. A checklist or a queue keeps its "2 of 3" count and a code card its code, which the server writes, and they end at once with the new icon and color.
 
-All eleven templates work. For the ones without a dedicated flag, set content fields directly:
+All thirteen templates work. For the ones without a dedicated flag, set content fields directly:
 
 ```sh
 pushward activity update ci -F content.progress=0.4 -f content.state="Compiling"
@@ -143,6 +143,30 @@ pushward activity update soak --paused true
 
 `--goal` turns the card orange once it is passed, `--paused false` resumes, and `--show-ruler false` drops the ruler. Counting up and pausing need the iOS app 1.19.0 or later. `countdown`, the template's old name, still works and is what the API reports back.
 
+`pushward code` shows a one-line code to type somewhere else, like a device login, with an optional QR code and a deadline the card counts down to. The server ends the card once `--until` passes, so nothing has to keep running:
+
+```sh
+pushward code gh-login WDJB-MJHT --name "GitHub login" --subtitle github.com/login/device \
+  --qr https://github.com/login/device --until 15m
+```
+
+`--sensitive` hides the code while the phone is locked, keeps it off the watch and the Android status bar, and leaves it out of the start alert, which says the subtitle (or the name) instead. Each run sets the code, `--qr`, `--until` and `--sensitive` again and clears whichever you leave out, so a new code never shows the last one's QR.
+
+A queue card lists up to 8 jobs, each `active` (the default), `pending`, `done` or `failed`, with an optional progress and a short value. Send all the rows on every update. Like a checklist it ends a few seconds after every row is done; a failed row never counts as done.
+
+```sh
+pushward activity start uploads --name Uploads --template queue \
+  -F 'content.rows=[{"label":"photos.zip","status":"done"},{"label":"video.mp4","progress":0.4,"value":"12 MB/s"},{"label":"notes.txt","status":"pending"}]'
+```
+
+`-f content.row_progress=ring` draws rings instead of bars (one more row fits), and `-f content.order=status` sorts failed rows to the top. The server writes the "1 of 3" text and the progress of a queue, and the text of a code card. Code and queue need PushWard 1.34.0 on iOS or 1.8.0 on Android; older apps show a generic card.
+
+A gauge takes up to 4 `thresholds`. A single one inside the range is a target, drawn with an arrow next to the value, so don't repeat it in `--text`; two or more just mark zones. The marks need the same app versions.
+
+```sh
+pushward activity update humidity --template gauge --value 38 --min 0 --max 100 --unit % -F 'content.thresholds=[{"value":45}]'
+```
+
 ## Widgets, schedules, email
 
 ```sh
@@ -161,7 +185,16 @@ pushward email send --to ops@example.com --subject "Nightly report" --text-file 
 
 `--style` picks how a widget looks: `standard`, `bold` or `classic`, on any template. Leave it out and whoever has the widget picks the look in the app (standard until they do); a look you send wins over that pick. `--style-for size=look` sets one size and beats `--style` there. The sizes are `small`, `medium`, `large` and `lock_screen`, which covers every Lock Screen size (Android has none). A stat_list widget also takes a row density: `--density auto|compact|comfortable`, and `--density-for size=density` per size. Other templates refuse density with a 422.
 
-On `widget update`, `--style-for` and `--density-for` replace all the sizes stored before, so repeat the flag for each size you want to keep. `--no-style`, `--no-style-for`, `--no-density` and `--no-density-for` clear what was sent; the app's pick applies again once both the general and the per-size setting are cleared. Moving a stat_list widget to another template while it has a density stored needs `--no-density` (and `--no-density-for`) in the same update. `widget create` replaces the whole widget, so running it again without these flags drops them. An unknown look, size or density gets a 422 that lists the allowed ones.
+`--segments N` cuts a progress widget's bar or a gauge widget's ring into N parts, 2 to 10 (a gauge has four quarters without it). A status widget takes up to 20 `--check label=severity`, one mark each with the severity `success`, `info`, `warning` or `critical`; the labels aren't drawn, VoiceOver and TalkBack read them and the app lists them. Give it a `--stale-after`, so a check that stops reporting doesn't stay green:
+
+```sh
+pushward widget create services --template status --severity warning --label Services --stale-after 15m \
+  --check Backups=success --check DNS=success --check "Disk space=warning"
+```
+
+Other templates refuse both with a 422, and apps older than 1.34.0 on iOS or 1.8.0 on Android ignore them.
+
+On `widget update`, `--style-for` and `--density-for` replace all the sizes stored before, so repeat the flag for each size you want to keep. `--no-style`, `--no-style-for`, `--no-density` and `--no-density-for` clear what was sent; the app's pick applies again once both the general and the per-size setting are cleared. Moving a stat_list widget to another template while it has a density stored needs `--no-density` (and `--no-density-for`) in the same update, and the same goes for `--no-segments` and `--no-checks`. `--check` replaces every stored check too. `widget create` replaces the whole widget, so running it again without these flags drops them. An unknown look, size or density gets a 422 that lists the allowed ones.
 
 Email only goes to recipients you have verified in the app.
 
