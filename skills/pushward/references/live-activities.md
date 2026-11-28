@@ -187,7 +187,7 @@ seconds later. Leaving the key out of an update keeps what is stored.
 
 ```sh
 pushward code agent-gh-login WDJB-MJHT --name "GitHub login" --subtitle github.com/login/device \
-  --qr https://github.com/login/device --until 15m --ended-ttl 30m
+  --qr https://github.com/login/device --until 15m --sensitive --ended-ttl 30m
 ```
 
 One line of 1 to 16 characters, drawn as sent, spaces and dashes included. `--until` is the
@@ -195,17 +195,23 @@ deadline: the card counts down to it and the server ends it then, so nothing els
 sending. `--qr` (at most 84 bytes) becomes a QR code beside the code on the Lock Screen; the
 Dynamic Island, the watch and Android leave it out. `--sensitive` hides the code while the
 phone is locked, keeps it off the watch and out of the start alert, which says `--subtitle`
-(else the name) instead; use it for anything that signs someone in. The card has no buttons
-and writes its own text, so `--url` and `--text` do not apply.
+(else the name) instead; use it for anything that signs someone in or is private, on every
+run. The card has no buttons and writes its own text, so `--url` and `--text` do not apply.
 
 Every `pushward code` run sets the code, `--qr` and `--until` afresh and clears whichever is
-left out, so a new code never carries the last one's QR or deadline. `--sensitive` stays as
-stored until a run sets it (`--sensitive=false` shows the code again). The rest keeps its
-stored value: `--subtitle`, `--icon`, `--color`, the compact flags, `--priority` and
-the TTLs. `--name` only names a card the run creates, so the next code can be just
-`pushward code agent-gh-login NEWCODE`, one update that keeps the name and
-`--ended-ttl` of the first run. `--until` stands in for `--eta`, and other content keys go in
-with `-f`/`-F`. Send a new code only when it changes: each change is a high-priority push.
+left out, so a new code never carries the last one's QR or deadline. On a card that exists the
+rest keeps its stored value: `--sensitive` (`--sensitive=false` shows the code again),
+`--subtitle`, `--icon`, `--color`, the compact flags, `--priority`, the TTLs and the name
+(`--name` only names a card the run creates). Do not count on that for the privacy: a card made
+anew starts from the flags of its own run only. That happens once the last one is gone
+(deleted, or removed `--ended-ttl` after it ended), and another template run on the slug
+clears `--sensitive` too. A new code sent then without the flag shows on the locked Lock
+Screen, and without `--ended-ttl` the card counts against the 50 for 30 days. So repeat both
+on every run: `pushward code agent-gh-login NEWCODE --until 15m --sensitive --ended-ttl 30m`.
+Creating the card needs a key with activities at `manage`; an `update` key only changes one
+that exists, and gets 403 `activity.upsert_forbidden` otherwise. `--until` stands in for
+`--eta`, and other content keys go in with `-f`/`-F`. Send a new code only when it changes:
+each change is a high-priority push.
 Needs CLI 1.17.0, and PushWard 1.34.0 on iOS or 1.8.0 on Android to draw it; older apps show
 the code (with `--sensitive`, the subtitle or name) on a generic card.
 

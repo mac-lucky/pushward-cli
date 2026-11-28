@@ -147,10 +147,10 @@ pushward activity update soak --paused true
 
 ```sh
 pushward code gh-login WDJB-MJHT --name "GitHub login" --subtitle github.com/login/device \
-  --qr https://github.com/login/device --until 15m
+  --qr https://github.com/login/device --until 15m --sensitive
 ```
 
-`--sensitive` hides the code while the phone is locked, keeps it off the watch and the Android status bar, and leaves it out of the start alert, which says the subtitle (or the name) instead. Each run sets the code, `--qr` and `--until` again and clears whichever you leave out, so a new code never shows the last one's QR. `--sensitive` stays as stored until a run sets it (`--sensitive=false` shows the code again). Everything else stays as stored, the name included (`--name` only names a card the run creates), so the next code is a single update: `pushward code gh-login 4821-7730 --until 15m`.
+`--sensitive` hides the code while the phone is locked, keeps it off the watch and the Android status bar, and leaves it out of the start alert, which says the subtitle (or the name) instead. Each run sets the code, `--qr` and `--until` again and clears whichever you leave out, so a new code never shows the last one's QR. While the card exists everything else stays as stored, `--sensitive` and the name included (`--name` only names a card the run creates), so the next code is a single update: `pushward code gh-login 4821-7730 --until 15m --sensitive`. Keep `--sensitive` on every run anyway: once the card ended and was removed, or another template ran on the slug, the next run makes it anew from its own flags, and a sign-in code sent without the flag then shows on the locked screen. Creating the card needs a key with activities at `manage`; an `update` key can only change one that exists.
 
 A queue card lists up to 8 jobs, each `active` (the default), `pending`, `done` or `failed`, with an optional progress and a short value. Send all the rows on every update. Like a checklist it ends a few seconds after every row is done; a failed row never counts as done.
 

@@ -49,7 +49,7 @@ whose slug starts with `agent-`, which is why the examples below use that prefix
 | to drop a notification that no longer applies | `pushward notification retract` with its `--collapse-id` |
 | to approve, pick an option, or type a reply | `pushward notify --action ...`, then `notification answer --wait`; or an approval Live Activity |
 | to watch a long task move | a Live Activity: `activity start`, a few `activity update`, `activity end` |
-| a code to type or show somewhere else (a device login, a pickup PIN) | `pushward code`, which counts down to `--until` |
+| a code to type or show somewhere else (a device login, a pickup PIN) | `pushward code`, which counts down to `--until`; a sign-in or private code takes `--sensitive` on every run |
 | a number they can glance at later (coverage, queue length, spend) | `pushward widget create` once, then `widget update` |
 | a reminder later or on a repeat | `pushward schedule create --in` / `--at` / `--cron` |
 | a report or log they will read at a desk | `pushward email send` (only to addresses they verified in the app) |
@@ -193,8 +193,9 @@ pushward activity end agent-auth-refactor --status success --text "Merged as 3f2
   `--stale-ttl` ends it, which is why you set one. `activity end` is safe to run again: on an
   activity that already ended it does nothing and exits 0.
 - `end --status` shows a final frame (green check, red cross, grey stop) for 4 seconds before
-  ending, so the last thing on screen is the outcome. From CLI 1.14.0 a checklist ends at
-  once, without that frame; the server keeps its count text either way.
+  ending, so the last thing on screen is the outcome. A checklist (from CLI 1.14.0), a queue
+  and a code card (from 1.17.0) end at once, without that frame; the server keeps their count
+  or code either way.
 - Update on milestones, not on every log line. Each update is a push, free accounts have a
   monthly update allowance (`pushward me` prints usage), and `activity start` costs two.
 - Use `generic` with `--progress 0.4` for one long job with a known fraction, `steps` for a
