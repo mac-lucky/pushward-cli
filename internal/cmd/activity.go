@@ -443,8 +443,10 @@ keeps the code off the locked Lock Screen, the watch and the Android status
 bar, and out of the start alert, which says --subtitle (else --name)
 instead; the Dynamic Island and the Mac still show it.
 
-Every run sets the code, --qr, --until and --sensitive afresh, and one left
-out is cleared, so a new code never inherits the last one's QR or deadline.
+Every run sets the code, --qr and --until afresh, and one left out is
+cleared, so a new code never inherits the last one's QR or deadline.
+--sensitive stays as stored until a run sets it (--sensitive=false shows
+the code again).
 The rest keeps its stored value when left out: --subtitle, --icon, --color,
 the compact slots, --priority, the TTLs and the target. --name names a card
 this run creates; one that exists keeps its name. On a card that exists a
@@ -460,11 +462,13 @@ Needs PushWard 1.34.0 on iOS or 1.8.0 on Android; older apps show the code
 				return err
 			}
 			content := map[string]any{"template": "code", "code": argv[1]}
-			if sensitive {
-				content["sensitive"] = true
+			// Only an explicit --sensitive changes the stored setting, so a run that
+			// leaves the flag out never shows a code that was hidden.
+			if cmd.Flags().Changed("sensitive") {
+				content["sensitive"] = sensitive
 			}
 			body.Merge(patch, map[string]any{"content": content})
-			create, b, err := a.startBodies(cmd, &bf, patch, map[string]any{"qr": nil, "end_date": nil, "sensitive": nil})
+			create, b, err := a.startBodies(cmd, &bf, patch, map[string]any{"qr": nil, "end_date": nil})
 			if err != nil {
 				return err
 			}

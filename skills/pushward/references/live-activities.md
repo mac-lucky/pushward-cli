@@ -198,11 +198,12 @@ phone is locked, keeps it off the watch and out of the start alert, which says `
 (else the name) instead; use it for anything that signs someone in. The card has no buttons
 and writes its own text, so `--url` and `--text` do not apply.
 
-Every `pushward code` run sets the code, `--qr`, `--until` and `--sensitive` afresh and clears
-whichever is left out, so a new code never carries the last one's QR or deadline. The rest
-keeps its stored value: `--subtitle`, `--icon`, `--color`, the compact flags, `--priority` and
+Every `pushward code` run sets the code, `--qr` and `--until` afresh and clears whichever is
+left out, so a new code never carries the last one's QR or deadline. `--sensitive` stays as
+stored until a run sets it (`--sensitive=false` shows the code again). The rest keeps its
+stored value: `--subtitle`, `--icon`, `--color`, the compact flags, `--priority` and
 the TTLs. `--name` only names a card the run creates, so the next code can be just
-`pushward code agent-gh-login NEWCODE --sensitive`, one update that keeps the name and
+`pushward code agent-gh-login NEWCODE`, one update that keeps the name and
 `--ended-ttl` of the first run. `--until` stands in for `--eta`, and other content keys go in
 with `-f`/`-F`. Send a new code only when it changes: each change is a high-priority push.
 Needs CLI 1.17.0, and PushWard 1.34.0 on iOS or 1.8.0 on Android to draw it; older apps show

@@ -44,28 +44,28 @@ func TestCode(t *testing.T) {
 			argv:   []string{"code", "gh-login", "1234"},
 			exists: true,
 			calls:  []string{"PATCH /activities/gh-login?upsert=true"},
-			patch:  `{"content":{"code":"1234","end_date":null,"qr":null,"sensitive":null,"template":"code"},"state":"ongoing"}`,
+			patch:  `{"content":{"code":"1234","end_date":null,"qr":null,"template":"code"},"state":"ongoing"}`,
 		},
 		// --name only names a card the run creates.
 		{
 			argv:   []string{"activity", "code", "gh-login", "1234", "--name", "Other", "--until", "2026-09-29T12:30:00Z", "--sensitive=false"},
 			exists: true,
 			calls:  []string{"PATCH /activities/gh-login?"},
-			patch:  `{"content":{"code":"1234","end_date":` + jsonInt(testNow.Add(30*time.Minute).Unix()) + `,"qr":null,"sensitive":null,"template":"code"},"state":"ongoing"}`,
+			patch:  `{"content":{"code":"1234","end_date":` + jsonInt(testNow.Add(30*time.Minute).Unix()) + `,"qr":null,"sensitive":false,"template":"code"},"state":"ongoing"}`,
 		},
 		// -f and -F still win, and a key they set is not cleared.
 		{
 			argv:   []string{"code", "gh-login", "1234", "-f", "content.qr=otpauth://x", "-F", "content.tap_action={\"url\":\"https://example.com\"}"},
 			exists: true,
 			calls:  []string{"PATCH /activities/gh-login?upsert=true"},
-			patch:  `{"content":{"code":"1234","end_date":null,"qr":"otpauth://x","sensitive":null,"tap_action":{"url":"https://example.com"},"template":"code"},"state":"ongoing"}`,
+			patch:  `{"content":{"code":"1234","end_date":null,"qr":"otpauth://x","tap_action":{"url":"https://example.com"},"template":"code"},"state":"ongoing"}`,
 		},
 		// Without --name the update creates a missing card itself, and the
 		// lifecycle and target flags ride in it.
 		{
 			argv:  []string{"code", "gh-login", "1234", "--stale-ttl", "1h", "--target-groups", "ops"},
 			calls: []string{"PATCH /activities/gh-login?upsert=true"},
-			patch: `{"content":{"code":"1234","end_date":null,"qr":null,"sensitive":null,"template":"code"},"stale_ttl":3600,"state":"ongoing","target":{"groups":["ops"]}}`,
+			patch: `{"content":{"code":"1234","end_date":null,"qr":null,"template":"code"},"stale_ttl":3600,"state":"ongoing","target":{"groups":["ops"]}}`,
 		},
 	} {
 		exists.Store(tc.exists)
