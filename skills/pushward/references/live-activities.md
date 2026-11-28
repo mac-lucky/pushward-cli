@@ -199,11 +199,14 @@ phone is locked, keeps it off the watch and out of the start alert, which says `
 and writes its own text, so `--url` and `--text` do not apply.
 
 Every `pushward code` run sets the code, `--qr`, `--until` and `--sensitive` afresh and clears
-whichever is left out, so a new code never carries the last one's QR or deadline; it takes
-`--ended-ttl` and the other `activity start` flags too. Send a new code only when it changes:
-each change is a high-priority push. Needs CLI 1.17.0, and PushWard 1.34.0 on iOS or 1.8.0 on
-Android to draw it; older apps show the code (with `--sensitive`, the subtitle or name) on a
-generic card.
+whichever is left out, so a new code never carries the last one's QR or deadline. The rest
+keeps its stored value: `--subtitle`, `--icon`, `--color`, the compact flags, `--priority` and
+the TTLs. `--name` only names a card the run creates, so the next code can be just
+`pushward code agent-gh-login NEWCODE --sensitive`, one update that keeps the name and
+`--ended-ttl` of the first run. `--until` stands in for `--eta`, and other content keys go in
+with `-f`/`-F`. Send a new code only when it changes: each change is a high-priority push.
+Needs CLI 1.17.0, and PushWard 1.34.0 on iOS or 1.8.0 on Android to draw it; older apps show
+the code (with `--sensitive`, the subtitle or name) on a generic card.
 
 ## queue: several jobs side by side
 

@@ -2,70 +2,100 @@ package cmd
 
 import (
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
 func TestCode(t *testing.T) {
 	f, srv := newFake(t)
-	f.reply("POST /activities", 201, `{"slug":"gh-login","state":"ended"}`)
-	f.reply("PATCH /activities/gh-login", 200, `{"slug":"gh-login","state":"ongoing"}`)
+	var exists atomic.Bool
+	f.routes["POST /activities"] = func(call) (int, string) {
+		exists.Store(true)
+		return 201, `{"slug":"gh-login","state":"ended"}`
+	}
+	f.routes["PATCH /activities/gh-login"] = func(c call) (int, string) {
+		if !exists.Load() && c.Query != "upsert=true" {
+			return 404, `{"status":404,"code":"activity.not_found","detail":"activity not found"}`
+		}
+		exists.Store(true)
+		return 200, `{"slug":"gh-login","state":"ongoing"}`
+	}
 	until := jsonInt(testNow.Add(15 * time.Minute).Unix())
 	for _, tc := range []struct {
-		argv       []string
-		name, want string
+		argv          []string
+		exists        bool
+		calls         []string
+		create, patch string
 	}{
+		// A new card with --name: the update finds nothing, so it is created
+		// with the name and the TTL, then started.
 		{
-			[]string{"code", "gh-login", "WDJB-MJHT", "--name", "GitHub login", "--subtitle", "github.com/login/device",
-				"--qr", "https://github.com/login/device", "--until", "15m", "--sensitive", "--icon", "key.fill", "--color", "blue", "--ended-ttl", "1h"},
-			"GitHub login",
-			`{"content":{"accent_color":"blue","code":"WDJB-MJHT","end_date":` + until + `,"icon":"key.fill","qr":"https://github.com/login/device","sensitive":true,"subtitle":"github.com/login/device","template":"code"},"state":"ongoing"}`,
+			argv: []string{"code", "gh-login", "WDJB-MJHT", "--name", "GitHub login", "--subtitle", "github.com/login/device",
+				"--qr", "https://github.com/login/device", "--until", "15m", "--sensitive", "--icon", "key.fill", "--color", "blue",
+				"--compact-label", "GH", "--ended-ttl", "1h"},
+			calls:  []string{"PATCH /activities/gh-login?", "POST /activities?", "PATCH /activities/gh-login?"},
+			create: `{"ended_ttl":3600,"name":"GitHub login","slug":"gh-login"}`,
+			patch:  `{"content":{"accent_color":"blue","code":"WDJB-MJHT","compact_label":"GH","end_date":` + until + `,"icon":"key.fill","qr":"https://github.com/login/device","sensitive":true,"subtitle":"github.com/login/device","template":"code"},"ended_ttl":3600,"state":"ongoing"}`,
 		},
-		// A new code clears the last one's QR, deadline and privacy.
+		// A new code on that card is one update, so its name and TTL stay;
+		// the last code's QR, deadline and privacy are cleared.
 		{
-			[]string{"code", "gh-login", "1234"},
-			"gh-login",
-			`{"content":{"code":"1234","end_date":null,"qr":null,"sensitive":null,"template":"code"},"state":"ongoing"}`,
+			argv:   []string{"code", "gh-login", "1234"},
+			exists: true,
+			calls:  []string{"PATCH /activities/gh-login?upsert=true"},
+			patch:  `{"content":{"code":"1234","end_date":null,"qr":null,"sensitive":null,"template":"code"},"state":"ongoing"}`,
 		},
+		// --name only names a card the run creates.
 		{
-			[]string{"activity", "code", "gh-login", "1234", "--until", "2026-09-29T12:30:00Z", "--sensitive=false"},
-			"gh-login",
-			`{"content":{"code":"1234","end_date":` + jsonInt(testNow.Add(30*time.Minute).Unix()) + `,"qr":null,"sensitive":null,"template":"code"},"state":"ongoing"}`,
+			argv:   []string{"activity", "code", "gh-login", "1234", "--name", "Other", "--until", "2026-09-29T12:30:00Z", "--sensitive=false"},
+			exists: true,
+			calls:  []string{"PATCH /activities/gh-login?"},
+			patch:  `{"content":{"code":"1234","end_date":` + jsonInt(testNow.Add(30*time.Minute).Unix()) + `,"qr":null,"sensitive":null,"template":"code"},"state":"ongoing"}`,
 		},
 		// -f and -F still win, and a key they set is not cleared.
 		{
-			[]string{"code", "gh-login", "1234", "-f", "content.qr=otpauth://x", "-F", "content.tap_action={\"url\":\"https://example.com\"}"},
-			"gh-login",
-			`{"content":{"code":"1234","end_date":null,"qr":"otpauth://x","sensitive":null,"tap_action":{"url":"https://example.com"},"template":"code"},"state":"ongoing"}`,
+			argv:   []string{"code", "gh-login", "1234", "-f", "content.qr=otpauth://x", "-F", "content.tap_action={\"url\":\"https://example.com\"}"},
+			exists: true,
+			calls:  []string{"PATCH /activities/gh-login?upsert=true"},
+			patch:  `{"content":{"code":"1234","end_date":null,"qr":"otpauth://x","sensitive":null,"tap_action":{"url":"https://example.com"},"template":"code"},"state":"ongoing"}`,
+		},
+		// Without --name the update creates a missing card itself, and the
+		// lifecycle and target flags ride in it.
+		{
+			argv:  []string{"code", "gh-login", "1234", "--stale-ttl", "1h", "--target-groups", "ops"},
+			calls: []string{"PATCH /activities/gh-login?upsert=true"},
+			patch: `{"content":{"code":"1234","end_date":null,"qr":null,"sensitive":null,"template":"code"},"stale_ttl":3600,"state":"ongoing","target":{"groups":["ops"]}}`,
 		},
 	} {
+		exists.Store(tc.exists)
 		n := len(f.calls)
 		r := runCLI(t, srv, nil, "", tc.argv...)
 		if r.code != 0 {
 			t.Fatalf("%v: exit %d: %s", tc.argv, r.code, r.stderr)
 		}
-		if len(f.calls) != n+2 {
-			t.Fatalf("%v: %d calls", tc.argv, len(f.calls)-n)
-		}
-		create, patch := f.calls[n], f.calls[n+1]
-		if create.Method != "POST" || create.Path != "/activities" || patch.Method != "PATCH" || patch.Path != "/activities/gh-login" {
-			t.Errorf("%v: requests %s %s, %s %s", tc.argv, create.Method, create.Path, patch.Method, patch.Path)
-		}
-		if create.Body["slug"] != "gh-login" || create.Body["name"] != tc.name {
-			t.Errorf("%v: create body %s", tc.argv, mustJSON(t, create.Body))
-		}
-		if got := mustJSON(t, patch.Body); got != tc.want {
-			t.Errorf("%v: patch body\n got  %s\n want %s", tc.argv, got, tc.want)
-		}
-		content, _ := patch.Body["content"].(map[string]any)
-		for _, k := range []string{"state", "progress", "start_date", "live_progress"} {
-			if _, ok := content[k]; ok {
-				t.Errorf("%v: sent %s, which the server fills", tc.argv, k)
+		var got []string
+		for _, c := range f.calls[n:] {
+			got = append(got, c.Method+" "+c.Path+"?"+c.Query)
+			if c.Method == "POST" {
+				if js := mustJSON(t, c.Body); js != tc.create {
+					t.Errorf("%v: create body\n got  %s\n want %s", tc.argv, js, tc.create)
+				}
+				continue
+			}
+			content, _ := c.Body["content"].(map[string]any)
+			for _, k := range []string{"state", "progress", "start_date", "live_progress"} {
+				if _, ok := content[k]; ok {
+					t.Errorf("%v: sent %s, which the server fills", tc.argv, k)
+				}
 			}
 		}
-	}
-	if ttl := f.calls[0].Body["ended_ttl"]; ttl != float64(3600) {
-		t.Errorf("--ended-ttl went out as %v", ttl)
+		if strings.Join(got, ", ") != strings.Join(tc.calls, ", ") {
+			t.Errorf("%v: requests %v, want %v", tc.argv, got, tc.calls)
+		}
+		if js := mustJSON(t, f.calls[len(f.calls)-1].Body); js != tc.patch {
+			t.Errorf("%v: patch body\n got  %s\n want %s", tc.argv, js, tc.patch)
+		}
 	}
 
 	for _, argv := range [][]string{

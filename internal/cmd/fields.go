@@ -314,7 +314,7 @@ func buttons(flag string, vals []string) ([]any, error) {
 	return list, nil
 }
 
-var activityContentFields = []field{
+var activityContentFields = slices.Concat([]field{
 	{"template", "content.template", kString, "template: generic, timer (also accepted as countdown), steps, alert, gauge, timeline, board, log, media, approval, checklist, code, queue"},
 	{"text", "content.state", kString, "status text on the card (content.state)"},
 	{"subtitle", "content.subtitle", kString, "secondary line"},
@@ -323,9 +323,7 @@ var activityContentFields = []field{
 	{"color", "content.accent_color", kString, "accent color: a name (green, red, ...) or #RRGGBB"},
 	{"url", "content.url", kString, "URL the card's button opens"},
 	{"image", "content.image_url", kString, "https image shown beside the icon (generic, steps, media)"},
-	{"compact-label", "content.compact_label", kString, "up to 4 characters for the Dynamic Island's leading slot"},
-	{"compact-trailing-label", "content.compact_trailing_label", kString, "up to 4 characters for the Dynamic Island's trailing slot; wins over --compact-trailing-icon"},
-	{"compact-trailing-icon", "content.compact_trailing_icon", kString, "SF Symbol name, or mdi:<name>, for the Dynamic Island's trailing slot"},
+}, compactFields, []field{
 	{"duration", "content.duration", kDuration, "expected length (90, 5m, 1h30m); sets start and end dates"},
 	{"eta", "content.end_date", kUnix, "expected finish: RFC 3339, unix seconds, or a duration from now"},
 	{"remaining", "content.remaining_time", kSecondsZero, "remaining time in seconds or as a duration"},
@@ -340,6 +338,13 @@ var activityContentFields = []field{
 	{"goal", "content.goal", kSeconds, "timer template counting up: target like 2h; past it the card shows overtime"},
 	{"show-ruler", "content.show_ruler", kBool, "timer template: false hides the ruler (default true)"},
 	{"paused", "content.paused", kBool, "timer template: true pauses the clock, false resumes it"},
+})
+
+// compactFields fill the Dynamic Island's compact slots, on every template.
+var compactFields = []field{
+	{"compact-label", "content.compact_label", kString, "up to 4 characters for the Dynamic Island's leading slot"},
+	{"compact-trailing-label", "content.compact_trailing_label", kString, "up to 4 characters for the Dynamic Island's trailing slot; wins over --compact-trailing-icon"},
+	{"compact-trailing-icon", "content.compact_trailing_icon", kString, "SF Symbol name, or mdi:<name>, for the Dynamic Island's trailing slot"},
 }
 
 var activityLifecycleFields = []field{

@@ -366,29 +366,36 @@ The server writes the text and progress of code and queue cards. Those two
 need PushWard 1.34.0 on iOS or 1.8.0 on Android; older apps show a generic
 card.`
 
-// startActivity creates slug if needed, then sets it ongoing with patch and
-// the body flags layered on it. --target-* go with the create, so a restart
-// can change the target. fill sets the content keys the finished body leaves
-// out or empty.
-func (a *App) startActivity(cmd *cobra.Command, slug, name string, bf *bodyFlags, patch, fill map[string]any) error {
-	create, err := collectFields(cmd, slices.Concat(activityLifecycleFields, targetFields), a.Now())
-	if err != nil {
-		return err
+// startBodies builds the two bodies of a start: create holds the lifecycle
+// and target flags, update sets the card ongoing with patch and the body
+// flags layered on it. fill sets the content keys update leaves out or empty.
+func (a *App) startBodies(cmd *cobra.Command, bf *bodyFlags, patch, fill map[string]any) (create, update map[string]any, err error) {
+	if create, err = collectFields(cmd, slices.Concat(activityLifecycleFields, targetFields), a.Now()); err != nil {
+		return nil, nil, err
 	}
 	patch["state"] = "ongoing"
-	b, err := bf.build(a, patch)
-	if err != nil {
-		return err
+	if update, err = bf.build(a, patch); err != nil {
+		return nil, nil, err
 	}
-	if _, ok := b["target"]; ok && create["target"] != nil {
-		return usagef("use --target-* or a target in -f, -F or --data, not both")
+	if _, ok := update["target"]; ok && create["target"] != nil {
+		return nil, nil, usagef("use --target-* or a target in -f, -F or --data, not both")
 	}
 	for k, v := range fill {
-		if str(b, "content", k) == "" {
-			if err := body.Set(b, "content."+k, v); err != nil {
-				return usagef("%v", err)
+		if str(update, "content", k) == "" {
+			if err := body.Set(update, "content."+k, v); err != nil {
+				return nil, nil, usagef("%v", err)
 			}
 		}
+	}
+	return create, update, nil
+}
+
+// startActivity creates slug if needed, then sets it ongoing. --target-* go
+// with the create, so a restart can change the target.
+func (a *App) startActivity(cmd *cobra.Command, slug, name string, bf *bodyFlags, patch, fill map[string]any) error {
+	create, b, err := a.startBodies(cmd, bf, patch, fill)
+	if err != nil {
+		return err
 	}
 	create["slug"] = slug
 	create["name"] = cmp.Or(name, slug)
@@ -438,13 +445,17 @@ instead; the Dynamic Island and the Mac still show it.
 
 Every run sets the code, --qr, --until and --sensitive afresh, and one left
 out is cleared, so a new code never inherits the last one's QR or deadline.
---subtitle, --icon and --color keep their stored value when left out.
+The rest keeps its stored value when left out: --subtitle, --icon, --color,
+the compact slots, --priority, the TTLs and the target. --name names a card
+this run creates; one that exists keeps its name. On a card that exists a
+run is one update request.
 
 Needs PushWard 1.34.0 on iOS or 1.8.0 on Android; older apps show the code
 (or with --sensitive the subtitle or name) on a generic card.`,
 		Args: checkArgs,
 		RunE: func(cmd *cobra.Command, argv []string) error {
-			patch, err := collectFields(cmd, codeFields, a.Now())
+			slug := argv[0]
+			patch, err := collectFields(cmd, slices.Concat(codeFields, compactFields), a.Now())
 			if err != nil {
 				return err
 			}
@@ -453,12 +464,43 @@ Needs PushWard 1.34.0 on iOS or 1.8.0 on Android; older apps show the code
 				content["sensitive"] = true
 			}
 			body.Merge(patch, map[string]any{"content": content})
-			return a.startActivity(cmd, argv[0], name, &bf, patch, map[string]any{"qr": nil, "end_date": nil, "sensitive": nil})
+			create, b, err := a.startBodies(cmd, &bf, patch, map[string]any{"qr": nil, "end_date": nil, "sensitive": nil})
+			if err != nil {
+				return err
+			}
+			// The update carries the lifecycle and target flags as well, so a
+			// card that exists keeps its name and the ones left out.
+			for k, v := range create {
+				if _, ok := b[k]; !ok {
+					b[k] = v
+				}
+			}
+			ctx := cmd.Context()
+			params := map[string]string{"slug": slug}
+			q := url.Values{}
+			if name == "" {
+				// upsert creates a missing card named after its slug.
+				q.Set("upsert", "true")
+			}
+			resp, err := a.call(ctx, "updateActivity", params, q, b)
+			var ae *api.Error
+			if name != "" && errors.As(err, &ae) && ae.Status == http.StatusNotFound {
+				create["slug"], create["name"] = slug, name
+				if _, err := a.call(ctx, "createActivity", nil, nil, create); err != nil {
+					return err
+				}
+				resp, err = a.call(ctx, "updateActivity", params, nil, b)
+			}
+			if err != nil {
+				return err
+			}
+			return a.out().Printf(resp.Body, "started activity %s", slug)
 		},
 	}
-	c.Flags().StringVar(&name, "name", "", "display name (default: the slug)")
+	c.Flags().StringVar(&name, "name", "", "display name of a card this run creates (default: the slug); one that exists keeps its name")
 	c.Flags().BoolVar(&sensitive, "sensitive", false, "keep the code off the locked Lock Screen, the watch and alerts (the Dynamic Island still shows it)")
 	addFields(c, codeFields)
+	addFields(c, compactFields)
 	addFields(c, activityLifecycleFields)
 	addFields(c, targetFields)
 	bf.register(c)
