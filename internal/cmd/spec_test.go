@@ -85,7 +85,8 @@ func TestSpecParity(t *testing.T) {
 }
 
 // TestWidgetFieldsInSpec holds the widget content flags to the properties the
-// spec's WidgetContent has, so a flag cannot send a key the API does not take.
+// spec's WidgetContent has, so a flag cannot send a key the API does not take,
+// and --check's severities to WidgetCheck's, so it refuses none the API takes.
 func TestWidgetFieldsInSpec(t *testing.T) {
 	var spec struct {
 		Components struct {
@@ -93,6 +94,13 @@ func TestWidgetFieldsInSpec(t *testing.T) {
 				WidgetContent struct {
 					Properties map[string]any `yaml:"properties"`
 				} `yaml:"WidgetContent"`
+				WidgetCheck struct {
+					Properties struct {
+						Severity struct {
+							Enum []string `yaml:"enum"`
+						} `yaml:"severity"`
+					} `yaml:"properties"`
+				} `yaml:"WidgetCheck"`
 			} `yaml:"schemas"`
 		} `yaml:"components"`
 	}
@@ -107,6 +115,10 @@ func TestWidgetFieldsInSpec(t *testing.T) {
 	}
 	if props["checks"] == nil {
 		t.Error("--check sets content.checks, which WidgetContent does not have")
+	}
+	enum := slices.Sorted(slices.Values(spec.Components.Schemas.WidgetCheck.Properties.Severity.Enum))
+	if want := slices.Sorted(slices.Values(checkSeverities)); !slices.Equal(enum, want) {
+		t.Errorf("--check takes severities %v, WidgetCheck has %v", want, enum)
 	}
 }
 

@@ -556,19 +556,30 @@ func TestActivityEndChecklist(t *testing.T) {
 }
 
 // The server writes a queue's count and a code card's code as their state
-// too, so they end like a checklist.
+// too, so they end like a checklist. A code card with a deadline stores the
+// server's live_progress, whose null the server takes on that template.
 func TestActivityEndServerText(t *testing.T) {
-	for tmpl, stored := range map[string]string{
-		"queue": `{"template":"queue","state":"1 of 2","rows":[{"label":"api","status":"done"},{"label":"web"}]}`,
-		"code":  `{"template":"code","code":"WDJB-MJHT","state":"WDJB-MJHT","end_date":1790000000}`,
+	for name, tc := range map[string]struct{ stored, want string }{
+		"queue": {
+			`{"template":"queue","state":"1 of 2","rows":[{"label":"api","status":"done"},{"label":"web"}]}`,
+			`{"accent_color":"green","icon":"checkmark.circle.fill","template":"queue"}`,
+		},
+		"code": {
+			`{"template":"code","code":"WDJB-MJHT","state":"WDJB-MJHT"}`,
+			`{"accent_color":"green","icon":"checkmark.circle.fill","template":"code"}`,
+		},
+		"code with a deadline": {
+			`{"template":"code","code":"WDJB-MJHT","state":"WDJB-MJHT","progress":0,"start_date":1789999100,"end_date":1790000000,"live_progress":true}`,
+			`{"accent_color":"green","icon":"checkmark.circle.fill","live_progress":null,"remaining_time":null,"template":"code"}`,
+		},
 	} {
 		f, srv := newFake(t)
-		f.reply("GET /activities/a", 200, `{"slug":"a","state":"ongoing","content":`+stored+`}`)
+		f.reply("GET /activities/a", 200, `{"slug":"a","state":"ongoing","content":`+tc.stored+`}`)
 		f.reply("PATCH /activities/a", 200, `{"slug":"a","state":"ended"}`)
 		r := runCLI(t, srv, nil, "", "activity", "end", "a", "--status", "success", "--text", "Done")
-		want := `{"content":{"accent_color":"green","icon":"checkmark.circle.fill","template":"` + tmpl + `"},"state":"ended"}`
+		want := `{"content":` + tc.want + `,"state":"ended"}`
 		if r.code != 0 || len(f.calls) != 2 || mustJSON(t, f.calls[1].Body) != want || len(r.sleeps) != 0 {
-			t.Errorf("%s: exit %d calls %d sleeps %v body %s", tmpl, r.code, len(f.calls), r.sleeps, mustJSON(t, f.calls[len(f.calls)-1].Body))
+			t.Errorf("%s: exit %d calls %d sleeps %v body %s", name, r.code, len(f.calls), r.sleeps, mustJSON(t, f.calls[len(f.calls)-1].Body))
 		}
 	}
 }
