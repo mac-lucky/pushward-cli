@@ -110,6 +110,19 @@ func TestCode(t *testing.T) {
 	}
 }
 
+// An update-only key cannot create the card, a step the user never asked for
+// by name, so the error says which level it takes.
+func TestCodeUpsertForbidden(t *testing.T) {
+	f, srv := newFake(t)
+	f.routes["PATCH /activities/gh-login"] = func(call) (int, string) {
+		return 403, `{"status":403,"code":"activity.upsert_forbidden","detail":"upsert requires activity:manage scope or full access"}`
+	}
+	r := runCLI(t, srv, nil, "", "code", "gh-login", "1234")
+	if r.code != ExitAuth || !strings.Contains(r.stderr, "hint: activity gh-login does not exist yet, and creating it needs a key with activities at manage") {
+		t.Errorf("exit %d, stderr %q", r.code, r.stderr)
+	}
+}
+
 func TestCodeHelp(t *testing.T) {
 	_, srv := newFake(t)
 	r := runCLI(t, srv, nil, "", "code", "--help")

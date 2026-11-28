@@ -434,7 +434,7 @@ func codeCommand(a *App, use, short string) *cobra.Command {
 device login code, a locker number, a one-time PIN. It starts the activity,
 or puts the new code on one that is already running.
 
-  pushward code gh-login WDJB-MJHT --name "GitHub login" \
+  pushward code gh-login WDJB-MJHT --name "GitHub login" --sensitive \
     --subtitle github.com/login/device --qr https://github.com/login/device --until 15m
 
 --until gives the code a deadline: the card counts down to it and the server
@@ -444,13 +444,19 @@ bar, and out of the start alert, which says --subtitle (else --name)
 instead; the Dynamic Island and the Mac still show it.
 
 Every run sets the code, --qr and --until afresh, and one left out is
-cleared, so a new code never inherits the last one's QR or deadline.
---sensitive stays as stored until a run sets it (--sensitive=false shows
-the code again).
-The rest keeps its stored value when left out: --subtitle, --icon, --color,
-the compact slots, --priority, the TTLs and the target. --name names a card
+cleared, so a new code never inherits the last one's QR or deadline. On a
+card that exists the rest keeps its stored value when left out: --sensitive
+(--sensitive=false shows the code again), --subtitle, --icon, --color, the
+compact slots, --priority, the TTLs and the target. --name names a card
 this run creates; one that exists keeps its name. On a card that exists a
-run is one update request.
+run is one update request, and creating one needs a key with activities at
+manage.
+
+A card made anew starts from the flags of its own run only: once the last
+one is gone (deleted, or removed --ended-ttl after it ended, 30 days by
+default), nothing stored is left, and another template run on the slug
+clears --sensitive as well. So pass --sensitive on every run of a sign-in
+or private code, not only the first.
 
 Needs PushWard 1.34.0 on iOS or 1.8.0 on Android; older apps show the code
 (or with --sensitive the subtitle or name) on a generic card.`,
@@ -463,7 +469,7 @@ Needs PushWard 1.34.0 on iOS or 1.8.0 on Android; older apps show the code
 			}
 			content := map[string]any{"template": "code", "code": argv[1]}
 			// Only an explicit --sensitive changes the stored setting, so a run that
-			// leaves the flag out never shows a code that was hidden.
+			// leaves the flag out keeps a card that exists hidden.
 			if cmd.Flags().Changed("sensitive") {
 				content["sensitive"] = sensitive
 			}
@@ -494,6 +500,10 @@ Needs PushWard 1.34.0 on iOS or 1.8.0 on Android; older apps show the code
 					return err
 				}
 				resp, err = a.call(ctx, "updateActivity", params, nil, b)
+			}
+			if errors.As(err, &ae) && ae.Code == "activity.upsert_forbidden" {
+				return fmt.Errorf("%w\nhint: activity %s does not exist yet, and creating it needs a key with activities at manage; "+
+					"raise it in the app (Settings > Manage Keys) or with pushward key update <key-id> --activities manage", err, slug)
 			}
 			if err != nil {
 				return err
