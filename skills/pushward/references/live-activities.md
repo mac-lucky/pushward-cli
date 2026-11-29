@@ -193,10 +193,11 @@ pushward code agent-gh-login WDJB-MJHT --name "GitHub login" --subtitle github.c
 One line of 1 to 16 characters, drawn as sent, spaces and dashes included. `--until` is the
 deadline: the card counts down to it and the server ends it then, so nothing else needs
 sending. `--qr` (at most 84 bytes) becomes a QR code beside the code on the Lock Screen; the
-Dynamic Island, the watch and Android leave it out. `--sensitive` hides the code while the
-phone is locked, keeps it off the watch and out of the start alert, which says `--subtitle`
-(else the name) instead; use it for anything that signs someone in or is private, on every
-run. The card has no buttons and writes its own text, so `--url` and `--text` do not apply.
+Dynamic Island, the watch and Android leave it out. `--sensitive` keeps the code off the Lock
+Screen (six dots instead), the Dynamic Island, the watch and the Android lock screen (the whole
+card is hidden while the phone is locked), and out of every alert, which says `--subtitle`
+(else the name) instead; the app and the Mac show it. Use it for anything that signs someone
+in or is private, on every run. The card has no buttons and writes its own text, so `--url` and `--text` do not apply.
 
 Every `pushward code` run sets the code, `--qr` and `--until` afresh and clears whichever is
 left out, so a new code never carries the last one's QR or deadline. On a card that exists the
@@ -205,9 +206,8 @@ rest keeps its stored value: `--sensitive` (`--sensitive=false` shows the code a
 (`--name` only names a card the run creates). Do not count on that for the privacy: a card made
 anew starts from the flags of its own run only. That happens once the last one is gone
 (deleted, or removed `--ended-ttl` after it ended), and another template run on the slug
-clears `--sensitive` too. A new code sent then without the flag shows on the locked Lock
-Screen, and without `--ended-ttl` the card counts against the 50 for 30 days. So repeat both
-on every run: `pushward code agent-gh-login NEWCODE --until 15m --sensitive --ended-ttl 30m`.
+clears `--sensitive` too. A new code sent then without the flag shows on the Lock Screen, and
+without `--ended-ttl` the card counts against the 50 for 30 days. So repeat both on every run: `pushward code agent-gh-login NEWCODE --until 15m --sensitive --ended-ttl 30m`.
 Creating the card needs a key with activities at `manage`; an `update` key only changes one
 that exists, and gets 403 `activity.upsert_forbidden` otherwise. `--until` stands in for
 `--eta`, and other content keys go in with `-f`/`-F`. Send a new code only when it changes:

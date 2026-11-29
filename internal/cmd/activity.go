@@ -439,9 +439,10 @@ or puts the new code on one that is already running.
 
 --until gives the code a deadline: the card counts down to it and the server
 ends the card then, so nothing has to run until it expires. --sensitive
-keeps the code off the locked Lock Screen, the watch and the Android status
-bar, and out of the start alert, which says --subtitle (else --name)
-instead; the Dynamic Island and the Mac still show it.
+keeps the code off the Lock Screen (six dots instead), the Dynamic Island,
+the watch, the Android lock screen (the whole card is hidden while the phone
+is locked) and the Android status bar, and out of every alert, which says
+--subtitle (else --name) instead; the app and the Mac show it.
 
 Every run sets the code, --qr and --until afresh, and one left out is
 cleared, so a new code never inherits the last one's QR or deadline. On a
@@ -512,7 +513,7 @@ Needs PushWard 1.34.0 on iOS or 1.8.0 on Android; older apps show the code
 		},
 	}
 	c.Flags().StringVar(&name, "name", "", "display name of a card this run creates (default: the slug); one that exists keeps its name")
-	c.Flags().BoolVar(&sensitive, "sensitive", false, "keep the code off the locked Lock Screen, the watch and alerts (the Dynamic Island still shows it)")
+	c.Flags().BoolVar(&sensitive, "sensitive", false, "keep the code off the Lock Screen, the Dynamic Island, the watch, the locked Android screen and alerts (the app and the Mac show it)")
 	addFields(c, codeFields)
 	addFields(c, compactFields)
 	addFields(c, activityLifecycleFields)
