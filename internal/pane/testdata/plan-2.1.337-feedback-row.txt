@@ -1,0 +1,24 @@
+❯ Plan only: a one-step plan to create an empty file named plan.txt in this folder. Keep the plan to two short lines, then call
+  ExitPlanMode right away without exploring.
+
+⏺ Updated plan
+  ⎿  /plan to preview
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Ready to code?
+ Here is Claude's plan:
+
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ Create an empty file plan.txt in /tmp/demo (e.g. touch plan.txt).
+ Verify with ls -l plan.txt (size 0).
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Would you like to proceed?
+
+   1. Yes, and use auto mode
+   2. Yes, manually approve edits
+ ❯ 3. Tell Claude what to change
+      shift+tab to approve with this feedback
+
+ ctrl+g to edit in VS Code · ~/.claude/plans/plan-a-one-step-steady-storm-of-519cf093.md

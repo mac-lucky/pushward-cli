@@ -1,0 +1,16 @@
+   14. Confirm step 14 of the plan.
+   15. Confirm step 15 of the plan.
+   16. Confirm step 16 of the plan.
+   17. Confirm step 17 of the plan.
+   18. Confirm step 18 of the plan.
+   19. Confirm step 19 of the plan.
+  ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+   Claude has written up a plan and is ready to execute. Would you like to proceed?
+                                                   
+   ❯ 1. Yes, clear context (6% used) and use auto mode
+     2. Yes, and use auto mode
+     3. Yes, manually approve edits
+     4. Tell Claude what to change
+        shift+tab to approve with this feedback
+
+   ctrl+g to edit in VS Code · ~/.claude/plans/calm-octopus.md
