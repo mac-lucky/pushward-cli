@@ -1,0 +1,293 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/mac-lucky/pushward-cli/internal/pane"
+	"github.com/mac-lucky/pushward-cli/internal/pane/panetest"
+)
+
+const planInput = `{"session_id":"sess-1","cwd":"/home/u/src/webapp","permission_mode":"plan","hook_event_name":"PermissionRequest","tool_name":"ExitPlanMode","tool_input":{"plan":"# Add the pane support\n\nRead the dialog and type the answer.\nKeep token=abcd1234efgh out of it.\n","planFilePath":"` + panetest.PlanFile + `"}}`
+
+// planRunner is a Runner in an attended session whose agent runs in p.
+func planRunner(f *fakeAPI, opts Options, p pane.Pane) *Runner {
+	r, _ := newRunner(f, opts)
+	r.Getenv = func(string) string { return "" }
+	if p != nil {
+		r.Pane = func() pane.Pane { return p }
+	}
+	return r
+}
+
+// planHook runs the plan's hook in a synctest bubble with during running
+// beside it, and returns what it printed.
+func planHook(t *testing.T, r *Runner, during func()) string {
+	t.Helper()
+	var out []byte
+	synctest.Test(t, func(t *testing.T) {
+		var wg sync.WaitGroup
+		wg.Go(func() { out = r.Hook(context.Background(), Claude, strings.NewReader(planInput)) })
+		if during != nil {
+			during()
+		}
+		wg.Wait()
+	})
+	return string(out)
+}
+
+// The plan goes to the phone with the dialog's own choices, and the one
+// tapped on the card is typed into the dialog. The hook prints nothing.
+func TestPlanReviewAnsweredOnTheCard(t *testing.T) {
+	f := newFakeAPI()
+	f.cardAnswer = answerCard("p1", 40*time.Second)
+	p := panetest.Default()
+	if out := planHook(t, planRunner(f, away(), p), nil); out != "" {
+		t.Fatalf("stdout %q", out)
+	}
+	if got := p.Keys(); !slices.Equal(got, []string{"1"}) {
+		t.Errorf("keys %q", got)
+	}
+	if row, _, ok := p.Answered(); !ok || row != 0 {
+		t.Errorf("answered %d %v", row, ok)
+	}
+	steps := f.steps()
+	if len(steps) != 1 {
+		t.Fatalf("card updates %+v", steps)
+	}
+	c := steps[0]
+	if c["state"] != "Add the pane support" || c["source"] != "webapp" || c["template"] != "approval" {
+		t.Errorf("content %v", c)
+	}
+	want := `[{"authentication_required":true,"icon":"mdi:numeric-1-circle","id":"p1","title":"Yes, and use auto mode"},` +
+		`{"authentication_required":true,"icon":"mdi:numeric-2-circle","id":"p2","title":"Yes, manually approve..."},` +
+		`{"icon":"mdi:numeric-3-circle","id":"p3","title":"Tell Claude what to c..."}]`
+	if got := mustJSON(t, c["options"]); got != want {
+		t.Errorf("options\n got  %s\n want %s", got, want)
+	}
+	if len(f.notifs) != 0 {
+		t.Errorf("notifications %+v", f.notifs)
+	}
+}
+
+// In the notification the feedback row takes typed text, which goes into
+// the dialog's own row and is sent with Enter.
+func TestPlanReviewFeedbackFromTheNotification(t *testing.T) {
+	f := newFakeAPI()
+	f.notifAnswer = func(int, map[string]any) (string, string, time.Duration) {
+		return "other", "Name it plan2.txt", 10 * time.Second
+	}
+	o := away()
+	o.Via = "notification"
+	p := panetest.Default()
+	if out := planHook(t, planRunner(f, o, p), nil); out != "" {
+		t.Fatalf("stdout %q", out)
+	}
+	if got := p.Keys(); !slices.Equal(got, []string{"3", "paste:Name it plan2.txt", "enter"}) {
+		t.Errorf("keys %q", got)
+	}
+	if row, text, _ := p.Answered(); row != 2 || text != "Name it plan2.txt" {
+		t.Errorf("answered %d %q", row, text)
+	}
+	asked := f.asked()
+	if len(asked) != 1 {
+		t.Fatalf("asked %+v", asked)
+	}
+	n := asked[0]
+	if n["title"] != "Claude Code has a plan" || n["body"] != "Add the pane support\nRead the dialog and type the answer.\nKeep token=*** out of it." || n["subtitle"] != "webapp" {
+		t.Errorf("notification %v", n)
+	}
+	want := `[{"authentication_required":true,"id":"p1","title":"Yes, and use auto mode"},` +
+		`{"authentication_required":true,"id":"p2","title":"Yes, manually approve edits"},` +
+		`{"id":"other","text_input":true,"text_input_placeholder":"What should change","title":"Tell Claude what to change"}]`
+	if got := mustJSON(t, n["actions"]); got != want {
+		t.Errorf("actions\n got  %s\n want %s", got, want)
+	}
+	// The retract after the answer, and nothing else.
+	if len(f.notices()) != 0 {
+		t.Errorf("notices %+v", f.notices())
+	}
+}
+
+// The feedback row tapped with no text keeps Claude Code planning.
+func TestPlanReviewFeedbackRowWithoutText(t *testing.T) {
+	f := newFakeAPI()
+	f.cardAnswer = answerCard("p3", 5*time.Second)
+	p := panetest.Default()
+	planHook(t, planRunner(f, away(), p), nil)
+	if got := p.Keys(); !slices.Equal(got, []string{"3", "enter"}) {
+		t.Errorf("keys %q", got)
+	}
+}
+
+// The terminal wins: a plan answered there takes the card back, and nothing
+// is typed or sent after it. The permission_prompt Claude Code sends for the
+// dialog meanwhile pushes nothing either.
+func TestPlanReviewAnsweredInTheTerminal(t *testing.T) {
+	f := newFakeAPI()
+	p := panetest.Default()
+	r := planRunner(f, away(), p)
+	r.Dialogs = filepath.Join(t.TempDir(), "agent-dialogs")
+	out := planHook(t, r, func() {
+		time.Sleep(6 * time.Second)
+		hookWith(f, r.Dialogs, away(), nil, permissionPrompt("sess-1"))
+		time.Sleep(4 * time.Second)
+		p.Close()
+		time.Sleep(10 * time.Second)
+	})
+	if out != "" || len(p.Keys()) != 0 {
+		t.Fatalf("stdout %q, keys %q", out, p.Keys())
+	}
+	if !f.ended() {
+		t.Error("the card was left up")
+	}
+	if n := f.notices(); len(n) != 0 {
+		t.Errorf("notices %+v", n)
+	}
+}
+
+// Another dialog up when the answer comes gets no key, and the plan gets the
+// notice it would have had.
+func TestPlanReviewChangedDialog(t *testing.T) {
+	bash, err := os.ReadFile(filepath.Join("..", "pane", "testdata", "bash-dialog.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newFakeAPI()
+	f.cardAnswer = answerCard("p1", 3*time.Second)
+	p := panetest.Default()
+	planHook(t, planRunner(f, away(), p), func() {
+		time.Sleep(2500 * time.Millisecond)
+		p.Show(string(bash))
+	})
+	if got := p.Keys(); len(got) != 0 {
+		t.Errorf("keys %q", got)
+	}
+	assertPlanNotice(t, f)
+}
+
+// A key the dialog does not take is not pressed again: the plan gets its
+// notice, once.
+func TestPlanReviewKeyNotTaken(t *testing.T) {
+	f := newFakeAPI()
+	f.cardAnswer = answerCard("p2", 3*time.Second)
+	p := panetest.Default()
+	p.Drop(1)
+	planHook(t, planRunner(f, away(), p), nil)
+	if got := p.Keys(); !slices.Equal(got, []string{"2"}) {
+		t.Errorf("keys %q", got)
+	}
+	assertPlanNotice(t, f)
+}
+
+// No answer within --max-wait: the card goes and the plan gets its notice.
+func TestPlanReviewTimesOut(t *testing.T) {
+	f := newFakeAPI()
+	o := away()
+	o.MaxWait = time.Minute
+	p := panetest.Default()
+	planHook(t, planRunner(f, o, p), nil)
+	if len(p.Keys()) != 0 || !f.ended() {
+		t.Errorf("keys %q, ended %v", p.Keys(), f.ended())
+	}
+	assertPlanNotice(t, f)
+}
+
+// No dialog drawn on the pane in time: nothing goes to the phone but the
+// notice.
+func TestPlanReviewNoDialog(t *testing.T) {
+	f := newFakeAPI()
+	p := panetest.Default()
+	p.Show("> working")
+	planHook(t, planRunner(f, away(), p), nil)
+	if f.act != nil || len(f.asked()) != 0 || len(p.Keys()) != 0 {
+		t.Errorf("card %v, asked %d, keys %q", f.act != nil, len(f.asked()), p.Keys())
+	}
+	assertPlanNotice(t, f)
+}
+
+// A pane that stops answering while the plan waits gives the plan back to
+// the terminal, with its notice.
+func TestPlanReviewPaneLost(t *testing.T) {
+	f := newFakeAPI()
+	p := panetest.Default()
+	planHook(t, planRunner(f, away(), p), func() {
+		time.Sleep(3 * time.Second)
+		p.OnRead(func(_ int, p *panetest.Pane) { p.ReadErr = errors.New("rex: exit status 1") })
+		time.Sleep(10 * time.Second)
+	})
+	if !f.ended() || len(p.Keys()) != 0 {
+		t.Errorf("ended %v, keys %q", f.ended(), p.Keys())
+	}
+	assertPlanNotice(t, f)
+}
+
+// assertPlanNotice checks the plan got the notice it gets without a pane,
+// and no other.
+func assertPlanNotice(t *testing.T, f *fakeAPI) {
+	t.Helper()
+	n := f.notices()
+	if len(n) != 1 || n[0]["title"] != "Claude Code needs you" || n[0]["body"] != planWaiting {
+		t.Errorf("notices %+v", n)
+	}
+}
+
+// At the desk, with --pane off or notices off, in no pane or one that does
+// not run this agent, and in a session nobody attends, the plan takes the
+// path it took before: the same requests, nothing read off the pane.
+func TestPlanReviewLeftAsBefore(t *testing.T) {
+	notVerified := panetest.Default()
+	notVerified.VerifyErr = errors.New("another foreground")
+	for _, c := range []struct {
+		name   string
+		opts   func(*Options)
+		pane   *panetest.Pane
+		noPane bool
+		env    map[string]string
+		calls  int
+	}{
+		{name: "at the desk", opts: func(o *Options) { o.Desk = "desk" }, calls: 0},
+		{name: "--pane off", opts: func(o *Options) { o.Pane = "off" }, calls: 1},
+		{name: "--notices off", opts: func(o *Options) { o.Notices = "off" }, calls: 0},
+		{name: "no pane", noPane: true, calls: 1},
+		{name: "not verified", pane: notVerified, calls: 1},
+		{name: "unattended", env: map[string]string{"CLAUDE_CODE_SESSION_ATTENDED": "0"}, calls: 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			o := away()
+			if c.opts != nil {
+				c.opts(&o)
+			}
+			p := c.pane
+			if p == nil {
+				p = panetest.Default()
+			}
+			f := newFakeAPI()
+			r := planRunner(f, o, p)
+			if c.noPane {
+				r.Pane = func() pane.Pane { return nil }
+			}
+			if c.env != nil {
+				r.Getenv = func(k string) string { return c.env[k] }
+			}
+			planHook(t, r, nil)
+			if len(f.calls) != c.calls {
+				t.Errorf("%d requests, want %d: %+v", len(f.calls), c.calls, f.calls)
+			}
+			if c.calls == 1 {
+				assertPlanNotice(t, f)
+			}
+			if len(p.Keys()) != 0 || p.Reads() != 0 {
+				t.Errorf("keys %q, %d reads", p.Keys(), p.Reads())
+			}
+		})
+	}
+}

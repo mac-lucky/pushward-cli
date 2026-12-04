@@ -22,6 +22,7 @@ import (
 
 	"github.com/mac-lucky/pushward-cli/internal/agent"
 	"github.com/mac-lucky/pushward-cli/internal/config"
+	"github.com/mac-lucky/pushward-cli/internal/pane"
 )
 
 // hookAnnotation marks the commands a coding agent runs as its hooks. They
@@ -102,6 +103,7 @@ func (f *agentFlags) register(c *cobra.Command, hook bool) {
 	fl.DurationVar(&f.opts.DeskIdle, "desk-idle", d.DeskIdle, "no input for this long means you are away: the keyboard and mouse on macOS and Windows, the agent's terminal on Linux and on a Mac over SSH")
 	fl.StringVar(&f.opts.Desk, "desk", d.Desk, "auto (read the idle time of the keyboard and mouse, or of the terminal), away or desk")
 	fl.StringVar(&f.opts.Notices, "notices", d.Notices, "notices (finished, waiting on you, a plan or a prompt left in the terminal): away, always or off")
+	fl.StringVar(&f.opts.Pane, "pane", d.Pane, "auto (in a Rex pane or cmux surface, a plan review goes to the phone and the answer is typed into its dialog) or off")
 	fl.StringVar(&f.log, "log", "", "append the log to this file instead of stderr")
 }
 
@@ -222,7 +224,11 @@ func (a *App) agentRunner(opts agent.Options, logger *log.Logger) *agent.Runner 
 		}
 		return send(ctx, op, params, query, sealed)
 	}
-	r := &agent.Runner{Call: call, Idle: agent.SystemIdle(), Log: logger, Opts: opts}
+	panes := pane.System{Getenv: a.Getenv}
+	r := &agent.Runner{Call: call, Idle: agent.SystemIdle(), Log: logger, Opts: opts, Pane: func() pane.Pane {
+		p, _ := panes.Detect()
+		return p
+	}}
 	if keyErr == nil {
 		if dir, err := config.Dir(); err == nil {
 			r.KeyCache = agent.NewKeyCache(filepath.Join(dir, agentKeyCache), c.BaseURL, c.Token)
@@ -350,7 +356,8 @@ func newAgentStatusCmd(a *App) *cobra.Command {
 		Long: `Print whether a key is set and works (an organization's key does not
 work for the hooks), whether you count as at the desk right now, going by
 the PUSHWARD_AGENT_DESK and PUSHWARD_AGENT_DESK_IDLE the hook reads too,
-and which agents have the hooks. Exits 3 when the key is missing or
+the Rex pane or cmux surface a plan review can be answered through, and
+which agents have the hooks. Exits 3 when the key is missing or
 refused.`,
 		Args: checkArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -384,6 +391,8 @@ refused.`,
 			}
 			opts, err := a.hookOptions()
 			fmt.Fprintf(w, "desk     %s\n", deskState(cmd.Context(), opts, err, agent.SystemIdle()))
+			p, perr := pane.System{Getenv: a.Getenv}.Detect()
+			fmt.Fprintf(w, "pane     %s\n", paneState(opts, err, p, perr))
 			for _, ag := range agents {
 				path, err := agent.DefaultSettings(ag)
 				if err != nil {
@@ -439,6 +448,26 @@ func deskState(ctx context.Context, opts agent.Options, optsErr error, idle agen
 		return fmt.Sprintf("at the desk (idle %s): prompts stay in the terminal", d.Round(time.Second))
 	}
 	return fmt.Sprintf("away (idle %s): prompts go to the phone", d.Round(time.Second))
+}
+
+// paneState says which terminal pane the hook finds and whether a plan
+// review can be answered from the phone. The hook also checks that the pane
+// runs its agent, which only it can tell.
+func paneState(opts agent.Options, optsErr error, p pane.Pane, err error) string {
+	const no = "plan reviews stay in the terminal"
+	switch {
+	case optsErr != nil:
+		return fmt.Sprintf("%v: %s", optsErr, no)
+	case opts.Pane == "off":
+		return "off (PUSHWARD_AGENT_PANE=off): " + no
+	case p != nil && opts.Notices == "off":
+		return p.String() + ", but notices are off (PUSHWARD_AGENT_NOTICES=off): " + no
+	case p != nil:
+		return p.String() + ": a plan review can be answered from the phone while you are away"
+	case errors.Is(err, pane.ErrNoRexCLI):
+		return "a Rex block, but no rex CLI on PATH or in the Rex app: " + no
+	}
+	return "no Rex pane or cmux surface: " + no
 }
 
 func newAgentTestCmd(a *App) *cobra.Command {

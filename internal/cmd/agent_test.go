@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/mac-lucky/pushward-cli/internal/agent"
+	"github.com/mac-lucky/pushward-cli/internal/pane"
 )
 
 const hookPermission = `{"session_id":"s1","cwd":"/home/u/webapp","hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"make deploy"}}`
@@ -345,7 +346,7 @@ func TestAgentStatus(t *testing.T) {
 	if r.code != 0 {
 		t.Fatalf("exit %d: %s", r.code, r.stderr)
 	}
-	for _, want := range []string{"key      from $PUSHWARD_API_TOKEN, works", "desk     ", "claude   no hooks in", "codex    PermissionRequest, Stop in"} {
+	for _, want := range []string{"key      from $PUSHWARD_API_TOKEN, works", "desk     ", "pane     no Rex pane or cmux surface: plan reviews stay in the terminal\n", "claude   no hooks in", "codex    PermissionRequest, Stop in"} {
 		if !strings.Contains(r.stdout, want) {
 			t.Errorf("status lacks %q:\n%s", want, r.stdout)
 		}
@@ -356,6 +357,8 @@ func TestAgentStatus(t *testing.T) {
 		{"PUSHWARD_AGENT_DESK", "desk", "desk     at the desk (PUSHWARD_AGENT_DESK=desk): prompts stay in the terminal"},
 		{"PUSHWARD_AGENT_DESK", "sofa", "desk     --desk: want one of"},
 		{"PUSHWARD_AGENT_DESK_IDLE", "a while", "desk     PUSHWARD_AGENT_DESK_IDLE: "},
+		{"PUSHWARD_AGENT_PANE", "off", "pane     off (PUSHWARD_AGENT_PANE=off): plan reviews stay in the terminal"},
+		{"PUSHWARD_AGENT_PANE", "on", "pane     --pane: want one of [auto off], got \"on\": plan reviews stay in the terminal"},
 	} {
 		if r = runCLI(t, srv, map[string]string{c.name: c.value}, "", "agent", "status"); !strings.Contains(r.stdout, c.want) {
 			t.Errorf("%s=%s: status lacks %q:\n%s", c.name, c.value, c.want, r.stdout)
@@ -404,6 +407,58 @@ func TestAgentDeskState(t *testing.T) {
 	} {
 		if got := deskState(context.Background(), agent.DefaultOptions(), nil, c.idle); got != c.want {
 			t.Errorf("deskState = %q, want %q", got, c.want)
+		}
+	}
+}
+
+// The pane line names the pane the hook would find, and says when a plan
+// review cannot be answered from the phone.
+func TestAgentPaneState(t *testing.T) {
+	rex := pane.System{
+		Getenv:   func(k string) string { return map[string]string{"REX_BLOCK": "block:0001"}[k] },
+		LookPath: func(string) (string, error) { return "/usr/local/bin/rex", nil },
+		GOOS:     "darwin",
+	}
+	p, err := rex.Detect()
+	if err != nil || p == nil {
+		t.Fatalf("detect %v %v", p, err)
+	}
+	notices := agent.DefaultOptions()
+	notices.Notices = "off"
+	for _, c := range []struct {
+		opts agent.Options
+		p    pane.Pane
+		err  error
+		want string
+	}{
+		{agent.DefaultOptions(), p, nil, "Rex block block:0001: a plan review can be answered from the phone while you are away"},
+		{notices, p, nil, "Rex block block:0001, but notices are off (PUSHWARD_AGENT_NOTICES=off): plan reviews stay in the terminal"},
+		{agent.DefaultOptions(), nil, pane.ErrNoRexCLI, "a Rex block, but no rex CLI on PATH or in the Rex app: plan reviews stay in the terminal"},
+		{agent.DefaultOptions(), nil, nil, "no Rex pane or cmux surface: plan reviews stay in the terminal"},
+	} {
+		if got := paneState(c.opts, nil, c.p, c.err); got != c.want {
+			t.Errorf("paneState = %q, want %q", got, c.want)
+		}
+	}
+}
+
+// PUSHWARD_AGENT_PANE sets --pane for the hook, and the flag checks it.
+func TestAgentHookPaneFlag(t *testing.T) {
+	f, srv := newFake(t)
+	plan := `{"session_id":"s","cwd":"/w","hook_event_name":"PermissionRequest","tool_name":"ExitPlanMode","tool_input":{"plan":"# A plan"}}`
+	r := runCLI(t, srv, map[string]string{"PUSHWARD_AGENT_PANE": "sometimes"}, plan, "agent", "hook", "claude", "--desk", "away")
+	if r.code != 0 || r.stdout != "" || !strings.Contains(r.stderr, "--pane: want one of [auto off]") || len(f.calls) != 0 {
+		t.Errorf("exit %d stdout %q stderr %s calls %d", r.code, r.stdout, r.stderr, len(f.calls))
+	}
+	// Off, or in no pane, the plan gets its notice as before.
+	createRoute(f, false, 201, `{}`)
+	f.reply("POST /notifications", 201, `{"id":1}`)
+	for _, env := range []map[string]string{{"PUSHWARD_AGENT_PANE": "off"}, nil} {
+		f.calls = nil
+		r = runCLI(t, srv, env, plan, "agent", "hook", "claude", "--desk", "away")
+		got := sentTo(f, "POST", "/notifications")
+		if r.code != 0 || r.stdout != "" || len(got) != 1 || got[0].Body["body"] != "A plan is waiting for your review in the terminal" {
+			t.Errorf("%v: exit %d stdout %q notices %+v", env, r.code, r.stdout, got)
 		}
 	}
 }

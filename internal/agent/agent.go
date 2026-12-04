@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/mac-lucky/pushward-cli/internal/api"
+	"github.com/mac-lucky/pushward-cli/internal/pane"
 )
 
 // Agent is the coding agent whose hook is running.
@@ -60,6 +61,9 @@ type Options struct {
 	Via string
 	// Notices is away (only when away from the desk), always or off.
 	Notices string
+	// Pane is auto (in a Rex pane or cmux surface, a plan review goes to
+	// the phone and the answer is typed into its dialog) or off.
+	Pane string
 }
 
 const (
@@ -68,7 +72,7 @@ const (
 )
 
 func DefaultOptions() Options {
-	return Options{MaxWait: DefaultMaxWait, OnTimeout: "none", DeskIdle: DefaultDeskIdle, Desk: "auto", Via: "auto", Notices: "away"}
+	return Options{MaxWait: DefaultMaxWait, OnTimeout: "none", DeskIdle: DefaultDeskIdle, Desk: "auto", Via: "auto", Notices: "away", Pane: "auto"}
 }
 
 // Validate checks the enumerated options and the durations.
@@ -81,6 +85,7 @@ func (o Options) Validate() error {
 		{"desk", o.Desk, []string{"auto", "away", "desk"}},
 		{"via", o.Via, []string{"auto", "card", "notification"}},
 		{"notices", o.Notices, []string{"away", "always", "off"}},
+		{"pane", o.Pane, []string{"auto", "off"}},
 	} {
 		ok := false
 		for _, a := range c.allowed {
@@ -120,6 +125,10 @@ type Runner struct {
 	// Getenv reads the agent's environment, which the hook inherits; nil
 	// reads the process's own.
 	Getenv func(string) string
+	// Pane finds the terminal pane the agent runs in, in Rex or cmux, from
+	// the hook's environment; nil, or nil from it, leaves plan reviews in
+	// the terminal.
+	Pane func() pane.Pane
 
 	keyOnce sync.Once
 	keyErr  error

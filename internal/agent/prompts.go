@@ -27,8 +27,13 @@ func (r *Runner) permission(ctx context.Context, agent Agent, in Input) []byte {
 			// Answered from PreToolUse.
 			return nil
 		case "ExitPlanMode":
-			// A plan review stays on the terminal, with a notice while away.
-			r.dialogNotice(ctx, in, "", "A plan is waiting for your review in the terminal")
+			// A plan review takes no decision from a hook. In a Rex or cmux
+			// pane it goes to the phone and the answer is typed into its
+			// dialog; otherwise it stays on the terminal, with a notice
+			// while away.
+			if !r.planReview(ctx, in) {
+				r.dialogNotice(ctx, in, "", planWaiting)
+			}
 			return nil
 		}
 	}

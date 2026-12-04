@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -80,8 +81,11 @@ type round struct {
 	options  []option
 	rows     []detail
 	// other is the id of the notification's typed-answer action, "" for
-	// none.
-	other string
+	// none. otherTitle and otherHint are its title and placeholder ("Other"
+	// and "Type an answer" when empty), and otherFor the option it stands
+	// for in the notification, which then gets no button of its own there.
+	other                           string
+	otherTitle, otherHint, otherFor string
 	// step and steps place the round in a multi-question card; steps is 0
 	// for a card with one question.
 	step, steps int
@@ -606,6 +610,9 @@ func (a *ask) notify(ctx context.Context, rd round) (string, bool) {
 	}
 	actions := make([]map[string]any, 0, min(len(rd.options), most)+1)
 	for _, o := range rd.options[:min(len(rd.options), most)] {
+		if o.id == rd.otherFor {
+			continue
+		}
 		// A blank label gets the card's "Option N": the server refuses an
 		// action with no title.
 		title := cut(oneLine(maskSecrets(o.label)), 64)
@@ -622,7 +629,7 @@ func (a *ask) notify(ctx context.Context, rd round) (string, bool) {
 		actions = append(actions, m)
 	}
 	if rd.other != "" {
-		actions = append(actions, map[string]any{"id": rd.other, "title": "Other", "text_input": true, "text_input_placeholder": "Type an answer"})
+		actions = append(actions, map[string]any{"id": rd.other, "title": cmp.Or(rd.otherTitle, "Other"), "text_input": true, "text_input_placeholder": cmp.Or(rd.otherHint, "Type an answer")})
 	}
 	n := map[string]any{
 		"title":       rd.title,

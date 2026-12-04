@@ -69,6 +69,10 @@ func newFake(t *testing.T) (*fakeAPI, *httptest.Server) {
 	t.Setenv("PUSHWARD_API_TOKEN", "hlk_test")
 	t.Setenv("PUSHWARD_ORG_API_TOKEN", "")
 	t.Setenv("PUSHWARD_API_URL", srv.URL)
+	// The tests may run inside a Rex pane or a cmux surface.
+	for _, k := range []string{"REX_BLOCK", "CMUX_SURFACE_ID"} {
+		t.Setenv(k, "")
+	}
 	return f, srv
 }
 

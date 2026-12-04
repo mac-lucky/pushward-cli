@@ -61,9 +61,15 @@ func (r *Runner) heldNotice(ctx context.Context, agent Agent, in Input, text, fa
 // Claude Code sends permission_prompt for that dialog 6 seconds after showing
 // it, which would push a second time under the same collapse id.
 func (r *Runner) dialogNotice(ctx context.Context, in Input, text, fallback string) {
-	// The file goes first, so a slow send still finds it in place; a notice
-	// that did not go out leaves the permission_prompt to try.
-	if path := r.addDialog(in); !r.heldNotice(ctx, Claude, in, text, fallback) && path != "" {
+	// The file goes first, so a slow send still finds it in place.
+	r.leftNotice(ctx, in, r.addDialog(in), text, fallback)
+}
+
+// leftNotice sends the notice for a dialog left to the terminal, whose
+// dialog file is at path. A notice that did not go out takes the file away
+// and leaves the permission_prompt to try.
+func (r *Runner) leftNotice(ctx context.Context, in Input, path, text, fallback string) {
+	if !r.heldNotice(ctx, Claude, in, text, fallback) && path != "" {
 		_ = os.Remove(path)
 	}
 }
