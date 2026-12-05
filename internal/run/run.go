@@ -38,8 +38,13 @@ type Options struct {
 	NoOutput bool
 	// Notify is failure, always or never.
 	Notify string
-	// Every is the least time between two updates of the card.
+	// Every is the least time between two updates of the card, the first
+	// of the gaps that grow as the run goes on.
 	Every time.Duration
+	// MaxUpdates bounds the Live Activity calls of one run, each of which
+	// counts against the quota: the create, the start, the updates and the
+	// end. One is always kept back for the end.
+	MaxUpdates int
 	// Progress is auto, off, terraform or packer.
 	Progress string
 	// Raw prints a parsed stream as it is instead of its human text.
@@ -47,12 +52,19 @@ type Options struct {
 	// CallTimeout bounds one call while the command runs, and EndWithin all
 	// of them once it has exited.
 	CallTimeout, EndWithin time.Duration
+
+	// keepAlive, when set, stands in for keepAlive.
+	keepAlive time.Duration
 }
 
 const (
-	DefaultEvery = 10 * time.Second
-	// MinEvery keeps --every from spending the update quota in minutes.
-	MinEvery = 5 * time.Second
+	DefaultEvery = 30 * time.Second
+	MinEvery     = 5 * time.Second
+	// DefaultMaxUpdates keeps a run to a small share of the free plan's 250
+	// Live Activity updates a month.
+	DefaultMaxUpdates = 12
+	// MinMaxUpdates is what a card needs: the create, the start and the end.
+	MinMaxUpdates = 3
 
 	defaultCallTimeout = 10 * time.Second
 	defaultEndWithin   = 10 * time.Second
@@ -156,6 +168,10 @@ func (o Options) withDefaults() Options {
 	if o.Every <= 0 {
 		o.Every = DefaultEvery
 	}
+	if o.MaxUpdates <= 0 {
+		o.MaxUpdates = DefaultMaxUpdates
+	}
+	o.MaxUpdates = max(o.MaxUpdates, MinMaxUpdates)
 	if o.CallTimeout <= 0 {
 		o.CallTimeout = defaultCallTimeout
 	}

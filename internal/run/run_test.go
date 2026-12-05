@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -278,7 +279,7 @@ func TestCardLifecycle(t *testing.T) {
 	if len(calls) != 3 || calls[0].op != "createActivity" || calls[1].op != "updateActivity" || calls[2].op != "updateActivity" {
 		t.Fatalf("calls %+v", calls)
 	}
-	if calls[0].body["slug"] != "build-1" || calls[0].body["name"] != "make release" || calls[0].body["ended_ttl"] != float64(endedTTL) {
+	if calls[0].body["slug"] != "build-1" || calls[0].body["name"] != "make release" || calls[0].body["ended_ttl"] != float64(endedTTL) || calls[0].body["stale_ttl"] != float64(staleTTL) {
 		t.Errorf("create %v", calls[0].body)
 	}
 	start := content(calls[1])
@@ -524,6 +525,122 @@ func TestCoalescing(t *testing.T) {
 	}
 }
 
+// laCalls counts the calls that count against the Live Activity quota.
+func laCalls(f *fakeAPI) int {
+	return len(f.sent("createActivity")) + len(f.sent("updateActivity"))
+}
+
+// A run keeps to its budget of Live Activity calls however much the command
+// prints, and the end is always among them.
+func TestBudget(t *testing.T) {
+	needShell(t)
+	const chatty = `i=0; while [ $i -lt 200 ]; do echo "line $i"; i=$((i+1)); sleep 0.01; done`
+	for _, max := range []int{3, 6, DefaultMaxUpdates} {
+		f := &fakeAPI{}
+		r := runWith(t, f, Options{Every: 10 * time.Millisecond, MaxUpdates: max}, nil, "sh", "-c", chatty)
+		if r.code != 0 {
+			t.Fatalf("exit %d", r.code)
+		}
+		got := f.kinds()
+		if laCalls(f) > max || got[len(got)-1] != "end" {
+			t.Errorf("--max-updates %d: calls %v", max, got)
+		}
+		if max == 6 && laCalls(f) != max {
+			t.Errorf("--max-updates 6: %d calls for 2s of output: %v", laCalls(f), got)
+		}
+	}
+}
+
+// The gap before each update grows from --every as the run goes on, up to
+// keepAlive.
+func TestGapsGrow(t *testing.T) {
+	c := &card{opts: Options{Every: DefaultEvery}}
+	want := []time.Duration{30 * time.Second, time.Minute, 2 * time.Minute, 5 * time.Minute, 10 * time.Minute,
+		20 * time.Minute, 40 * time.Minute, keepAlive, keepAlive, keepAlive}
+	for n, w := range want {
+		if got := c.gap(n); got != w {
+			t.Errorf("gap %d: %s, want %s", n, got, w)
+		}
+	}
+	c.opts.Every = MinEvery
+	if got := c.gap(20); got != 100*MinEvery {
+		t.Errorf("gap at --every 5s: %s", got)
+	}
+}
+
+// A command that prints nothing new still gets an update every keepAlive,
+// with what the card shows, so PushWard does not end its card as stale; the
+// budget bounds those too.
+func TestKeepAlive(t *testing.T) {
+	needShell(t)
+	for max, want := range map[int]int{DefaultMaxUpdates: 3, 4: 1} {
+		f := &fakeAPI{}
+		runWith(t, f, Options{MaxUpdates: max, keepAlive: 150 * time.Millisecond}, nil, "sh", "-c", "echo waiting; sleep 0.8")
+		var kept int
+		for _, u := range f.sent("updateActivity") {
+			if u.body["state"] == nil {
+				kept++
+				if content(u)["state"] != "waiting" {
+					t.Errorf("keepalive %v", u.body)
+				}
+			}
+		}
+		if kept < want || (max == 4 && kept != want) || laCalls(f) > max {
+			t.Errorf("--max-updates %d: %d keepalives, calls %v", max, kept, f.kinds())
+		}
+	}
+}
+
+// After a 429 the card gets no more updates, and the end still goes out,
+// once.
+func TestQuotaStopsUpdates(t *testing.T) {
+	needShell(t)
+	f := &fakeAPI{}
+	f.reply = func(_ context.Context, op string) error {
+		f.mu.Lock()
+		last := f.calls[len(f.calls)-1]
+		f.mu.Unlock()
+		if kind(last.op, last.body) == "update" {
+			return &api.Error{Method: "PATCH", Path: "/activities/s", Status: 429, Code: api.CodeQuotaExceeded}
+		}
+		return nil
+	}
+	r := runWith(t, f, Options{Every: 20 * time.Millisecond}, nil, "sh", "-c", `for i in 1 2 3 4 5 6 7 8 9 10; do echo "step $i"; sleep 0.05; done; exit 2`)
+	if got := strings.Join(f.kinds(), " "); got != "createActivity start update end createNotification" {
+		t.Errorf("calls %s", got)
+	}
+	if s := r.stderr.String(); strings.Count(s, "pushward:") != 1 || !strings.Contains(s, "429") {
+		t.Errorf("stderr %q", s)
+	}
+}
+
+// A bar is worth an update when it moves a tenth of the total or reaches the
+// end, not when only the resource it names changes; the plain card on any
+// change of what it shows.
+func TestWorthSending(t *testing.T) {
+	bar := func(p float64, line string) map[string]any {
+		return map[string]any{"template": "generic", "progress": p, "state": line}
+	}
+	plain := func(line string) map[string]any { return map[string]any{"template": "countdown", "state": line} }
+	for name, tc := range map[string]struct {
+		next, last map[string]any
+		want       bool
+	}{
+		"first":            {plain("a"), nil, true},
+		"line changed":     {plain("b"), plain("a"), true},
+		"same line":        {plain("a"), plain("a"), false},
+		"bar appears":      {bar(0, "x"), plain("a"), true},
+		"resource changed": {bar(0.05, "y"), bar(0, "x"), false},
+		"a tenth":          {bar(0.3, "y"), bar(0.2, "x"), true},
+		"the end":          {bar(1, "y"), bar(0.95, "x"), true},
+		"a new plan":       {bar(0, "y"), bar(0.6, "x"), true},
+	} {
+		if got := worthSending(tc.next, tc.last); got != tc.want {
+			t.Errorf("%s: %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
 func TestAPIFailures(t *testing.T) {
 	needShell(t)
 	slow := func(ctx context.Context, op string) error {
@@ -660,7 +777,11 @@ func TestSlowPushWardEnds(t *testing.T) {
 				r.afterExit = func() { exitedAt = time.Now() }
 			}, "sh", "-c", tc.script)
 			took := time.Since(exitedAt)
-			if got := f.kinds(); strings.Join(got, " ") != strings.Join(tc.want, " ") {
+			// The end and the notification go out side by side.
+			got := f.kinds()
+			slices.Sort(got)
+			slices.Sort(tc.want)
+			if !slices.Equal(got, tc.want) {
 				t.Errorf("calls %v, want %v", got, tc.want)
 			}
 			if r.stderr.String() != "" {

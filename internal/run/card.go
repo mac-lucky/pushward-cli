@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"net/http"
 	"sort"
 	"strings"
@@ -25,6 +26,23 @@ const (
 	// ended_ttl when dismissal_ttl is unset), and a card per run does not
 	// pile up in the account.
 	endedTTL = 15 * 60
+	// staleTTL has PushWard end the card an hour after its last update, so
+	// one whose end never arrived (the quota ran out, the network went down,
+	// pushward was killed) does not run on the Lock Screen for days. A
+	// command that prints nothing new for that long keeps its card through
+	// keepAlive, whose updates come out of the run's budget like any other:
+	// once that is spent, the card goes stale an hour after its last update,
+	// still running or not.
+	staleTTL = 60 * 60
+	// keepAlive is the longest a running card goes without an update. It
+	// leaves staleTTL ten minutes for a slow call and the server's sweep.
+	keepAlive = 50 * time.Minute
+	// recheck is how soon output that changed nothing worth an update is
+	// looked at again.
+	recheck = time.Second
+	// barStep is how far a bar moves before that is worth an update: a
+	// tenth of the total.
+	barStep = 0.1
 	// maxState is the most the server takes in a card's state or subtitle.
 	maxState = 256
 	// noticeLine and noticeBody bound a notification's lines and its body.
@@ -49,10 +67,16 @@ type card struct {
 	// may have landed, and early when the command exited between the create
 	// and the start.
 	up, cut, early bool
-	// stuck stops the updates after a refusal that would come again.
-	stuck    bool
-	last     map[string]any
-	lastSent time.Time
+	// stuck stops the updates after a refusal that would come again, or a
+	// 429: the quota or the rate limit, which more updates only make worse.
+	stuck bool
+	// spent counts the Live Activity calls made, each of which counts
+	// against the quota, and updates the updates since the start.
+	spent, updates int
+	// last is the content sent last, at lastSent; checked is when output
+	// that changed nothing worth an update was last looked at.
+	last              map[string]any
+	lastSent, checked time.Time
 
 	mu sync.Mutex
 	// dead stops every call: the key was refused.
@@ -168,20 +192,51 @@ func (c *card) send(ctx context.Context, op string, params map[string]string, bo
 	return err
 }
 
+// growth is how the gap before each update after the start grows, in
+// --every: at the default 30s, 1m, 2m, 5m, 10m, 20m, 40m, then keepAlive.
+var growth = []time.Duration{1, 2, 4, 10, 20, 40, 80, 100}
+
+// gap is the least time from the update before to the n-th update after the
+// start, counting from 0.
+func (c *card) gap(n int) time.Duration {
+	return min(growth[min(n, len(growth)-1)]*c.opts.Every, c.keepAlive())
+}
+
+func (c *card) keepAlive() time.Duration {
+	if c.opts.keepAlive > 0 {
+		return c.opts.keepAlive
+	}
+	return keepAlive
+}
+
+// spend takes one Live Activity call from the run's budget, keeping keep
+// calls back, and reports whether there was one to take.
+func (c *card) spend(keep int) bool {
+	if c.spent+keep >= c.opts.MaxUpdates {
+		return false
+	}
+	c.spent++
+	return true
+}
+
 // run starts the card, keeps it up to date until the command exits, then
 // ends it and sends the notification. live is cancelled when the command
 // exits: a start or an update still under way then is cut short, so the end
 // has the whole of its budget (EndWithin) and goes out after it, not after a
 // call that no longer matters. calls carries the end and the notification.
+//
+// The updates in between keep to the run's budget (MaxUpdates), with one
+// call kept back for the end: one goes out only when what the card shows has
+// changed, never one per line, and further apart as the run goes on (gap).
+// A card that has shown the same for keepAlive gets one all the same, so
+// PushWard does not end it as stale while the command runs.
 func (c *card) run(calls, live context.Context, exited <-chan outcome) {
 	c.up = c.begin(calls, live)
-	var timer *time.Timer
-	var tick <-chan time.Time
-	defer func() {
-		if timer != nil {
-			timer.Stop()
-		}
-	}()
+	timer := time.NewTimer(time.Hour)
+	timer.Stop()
+	defer timer.Stop()
+	// pending is set when the output changed since the last look.
+	pending := false
 	for {
 		// The exit comes first: select picks at random among the cases
 		// ready, and an update that was waiting is no use once the command
@@ -192,29 +247,77 @@ func (c *card) run(calls, live context.Context, exited <-chan outcome) {
 			return
 		default:
 		}
+		var wake <-chan time.Time
+		if at, ok := c.next(live, pending); ok {
+			timer.Reset(time.Until(at))
+			wake = timer.C
+		}
 		select {
 		case o := <-exited:
 			c.finish(calls, o)
 			return
 		case <-c.log.changed:
-			if !c.up || c.stuck || tick != nil || live.Err() != nil {
-				continue
-			}
-			// At most one update per interval, with what the card shows
-			// when it goes out, never one per line.
-			if wait := c.opts.Every - time.Since(c.lastSent); wait > 0 {
-				timer = time.NewTimer(wait)
-				tick = timer.C
-				continue
-			}
-			c.update(live)
-		case <-tick:
-			tick = nil
-			if live.Err() == nil {
-				c.update(live)
-			}
+			pending = true
+		case <-wake:
+			pending = c.due(live, pending)
+		}
+		timer.Stop()
+	}
+}
+
+// next is when the card is due a look: once the gap since the last update
+// has passed for output that changed (pending), or keepAlive after the last
+// update. ok is false when no update may go out.
+func (c *card) next(live context.Context, pending bool) (at time.Time, ok bool) {
+	if !c.up || c.stuck || live.Err() != nil || c.spent+2 > c.opts.MaxUpdates {
+		return time.Time{}, false
+	}
+	at = c.lastSent.Add(c.keepAlive())
+	if pending {
+		soon := c.lastSent.Add(c.gap(c.updates))
+		if again := c.checked.Add(recheck); again.After(soon) {
+			soon = again
+		}
+		if soon.Before(at) {
+			at = soon
 		}
 	}
+	return at, true
+}
+
+// due sends the update next said was due, if it is worth one, and returns
+// whether output is still waiting for a look.
+func (c *card) due(live context.Context, pending bool) bool {
+	now := time.Now()
+	content := c.running()
+	if now.Before(c.lastSent.Add(c.keepAlive())) {
+		if !pending || now.Before(c.lastSent.Add(c.gap(c.updates))) {
+			return pending
+		}
+		if !worthSending(content, c.last) {
+			c.checked = now
+			return false
+		}
+	}
+	c.update(live, content)
+	return false
+}
+
+// worthSending reports whether next differs from last in a way worth an
+// update. On the plain card any change is: it shows the latest line. On a bar
+// a change of template is, a move of a tenth of the total or more, and
+// reaching the end; the resource it names changes all the time, and waits
+// for the bar.
+func worthSending(next, last map[string]any) bool {
+	if last == nil || next["template"] != last["template"] {
+		return true
+	}
+	if next["template"] != "generic" {
+		return !sameJSON(next, last)
+	}
+	p, _ := next["progress"].(float64)
+	q, _ := last["progress"].(float64)
+	return math.Abs(p-q) >= barStep-1e-9 || (p >= 1) != (q >= 1)
 }
 
 // begin creates the card and shows it, and reports whether it may be up. A
@@ -223,7 +326,10 @@ func (c *card) run(calls, live context.Context, exited <-chan outcome) {
 // whose start may have gone out. A command that exited between the two gets
 // no start.
 func (c *card) begin(calls, live context.Context) bool {
-	create := map[string]any{"slug": c.opts.Slug, "name": c.opts.Name, "ended_ttl": endedTTL}
+	create := map[string]any{"slug": c.opts.Slug, "name": c.opts.Name, "ended_ttl": endedTTL, "stale_ttl": staleTTL}
+	if !c.spend(2) {
+		return false
+	}
 	if err := c.send(live, "createActivity", nil, create); err != nil {
 		if cutShort(live, err) {
 			c.cut = true
@@ -245,8 +351,9 @@ func (c *card) begin(calls, live context.Context) bool {
 	if first["template"] == "countdown" {
 		first["start_date"] = c.started.Unix()
 	}
+	c.spend(1)
 	err := c.send(live, "updateActivity", c.params(), map[string]any{"state": "ongoing", "content": first})
-	if isStatus(err, http.StatusUnprocessableEntity) && first["start_date"] != nil {
+	if isStatus(err, http.StatusUnprocessableEntity) && first["start_date"] != nil && c.spend(1) {
 		err = c.send(live, "updateActivity", c.params(), map[string]any{"state": "ongoing", "content": content})
 	}
 	if err != nil {
@@ -270,11 +377,13 @@ func (c *card) dropOwn(ctx context.Context) {
 	}
 }
 
-func (c *card) update(ctx context.Context) {
-	content := c.running()
-	if sameJSON(content, c.last) {
+// update sends content as the card's, from the budget, keeping the end's
+// call back.
+func (c *card) update(ctx context.Context, content map[string]any) {
+	if !c.spend(1) {
 		return
 	}
+	c.updates++
 	c.lastSent = time.Now()
 	if err := c.send(ctx, "updateActivity", c.params(), map[string]any{"content": content}); err != nil {
 		if cutShort(ctx, err) {
@@ -282,10 +391,13 @@ func (c *card) update(ctx context.Context) {
 			return
 		}
 		c.refused("the Live Activity stopped updating", err)
-		if isStatus(err, http.StatusNotFound) {
+		switch {
+		case isStatus(err, http.StatusNotFound):
 			c.up = false
+		case isStatus(err, http.StatusTooManyRequests):
+			c.stuck = true
 		}
-		c.stuck = !transient(err)
+		c.stuck = c.stuck || !transient(err)
 		return
 	}
 	c.last = content
@@ -299,7 +411,7 @@ func (c *card) finish(ctx context.Context, o outcome) {
 	}
 	var wg sync.WaitGroup
 	switch {
-	case c.up, c.early && !c.own:
+	case (c.up || c.early && !c.own) && c.spend(0):
 		// A --slug card that never started may still show an earlier run's
 		// card, which this run's end replaces.
 		wg.Go(func() {
