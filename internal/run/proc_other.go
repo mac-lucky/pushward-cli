@@ -32,3 +32,5 @@ func quietPipe() func() { return func() {} }
 func exitStatus(ps *os.ProcessState) (int, string) {
 	return ps.ExitCode(), ""
 }
+
+func dieOf(*os.ProcessState) {}

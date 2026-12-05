@@ -140,14 +140,35 @@ func TestTerminalCtrlC(t *testing.T) {
 // returns what runScript wrote.
 func ctrlCInTerminal(t *testing.T, self, script string) string {
 	t.Helper()
+	r := pressCtrlC(t, exec.Command(self), script) // #nosec G204 -- the test binary
+	if r.err != nil {
+		t.Fatalf("helper: %v, terminal %q", r.err, r.shown)
+	}
+	return r.result
+}
+
+// terminalRun is how a process run by pressCtrlC ended.
+type terminalRun struct {
+	// err is what Wait returned.
+	err error
+	// shown is all the terminal showed.
+	shown string
+	// result is what runScript wrote, empty when it wrote nothing.
+	result string
+}
+
+// pressCtrlC starts c, which runs the test binary as pushward run on script
+// with env, as the foreground job of a terminal of its own, presses Ctrl-C
+// there once the script is ready and waits for c to end.
+func pressCtrlC(t *testing.T, c *exec.Cmd, script string, env ...string) terminalRun {
+	t.Helper()
 	master, tty, err := pty.Open()
 	if err != nil {
 		t.Skipf("no pty here: %v", err)
 	}
 	defer master.Close()
 	result := filepath.Join(t.TempDir(), "result")
-	c := exec.Command(self) // #nosec G204 -- the test binary
-	c.Env = append(os.Environ(), scriptEnv+"="+script, resultEnv+"="+result)
+	c.Env = append(append(os.Environ(), scriptEnv+"="+script, resultEnv+"="+result), env...)
 	c.Stdin, c.Stdout, c.Stderr = tty, tty, tty
 	// A session whose terminal is the pty: pushward and the command are its
 	// foreground job, which Ctrl-C goes to.
@@ -157,6 +178,7 @@ func ctrlCInTerminal(t *testing.T, self, script string) string {
 	}
 	_ = tty.Close()
 	ready := make(chan struct{})
+	shown := make(chan string, 1)
 	go func() {
 		var seen []byte
 		buf := make([]byte, 4096)
@@ -169,6 +191,7 @@ func ctrlCInTerminal(t *testing.T, self, script string) string {
 				close(ready)
 			}
 			if err != nil {
+				shown <- string(seen)
 				return
 			}
 		}
@@ -184,20 +207,59 @@ func ctrlCInTerminal(t *testing.T, self, script string) string {
 	if _, err := master.Write([]byte{3}); err != nil {
 		t.Fatal(err)
 	}
+	var r terminalRun
 	select {
-	case err := <-waited:
-		if err != nil {
-			t.Fatalf("helper: %v", err)
-		}
+	case r.err = <-waited:
 	case <-time.After(15 * time.Second):
 		_ = c.Process.Kill()
 		t.Fatal("still running after Ctrl-C")
 	}
-	b, err := os.ReadFile(result) // #nosec G304 -- a file in the test's own temp dir
+	// The rest of the output, once no process holds the terminal.
+	select {
+	case r.shown = <-shown:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the terminal is still open")
+	}
+	if b, err := os.ReadFile(result); err == nil { // #nosec G304 -- a file in the test's own temp dir
+		r.result = string(b)
+	}
+	return r
+}
+
+// After Ctrl-C a script stops as it does with the command alone. A shell
+// waits for the command Ctrl-C reached and stops only when the command died
+// of it, where an exit of 130 says the command handled it: so once the card
+// has ended, pushward dies of the SIGINT the command died of.
+func TestCtrlCStopsScript(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("needs bash")
+	}
+	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return string(b)
+	const script = `echo ready; exec sleep 30`
+	for name, argv := range map[string][]string{
+		"pushward run": {bash, "-c", `"$0"; echo "AFTER $?"`, self},
+		"the command":  {bash, "-c", `sh -c "$0"; echo "AFTER $?"`, script},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			for i := range 2 {
+				r := pressCtrlC(t, exec.Command(argv[0], argv[1:]...), script, dieEnv+"=1") // #nosec G204 -- bash and the test binary
+				if strings.Contains(r.shown, "AFTER") {
+					t.Errorf("run %d: the script went on: %q", i, r.shown)
+				}
+				if ws, ok := waitStatus(r.err); !ok || !ws.Signaled() || ws.Signal() != syscall.SIGINT {
+					t.Errorf("run %d: bash ended with %v, want death by SIGINT", i, r.err)
+				}
+				if name == "pushward run" && r.result != "130|Stopped (SIGINT)|0" {
+					t.Errorf("run %d: result %q", i, r.result)
+				}
+			}
+		})
+	}
 }
 
 // Ctrl-C at the terminal reaches the command once also when none of

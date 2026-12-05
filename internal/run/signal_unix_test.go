@@ -4,6 +4,7 @@ package run
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -14,6 +15,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // helperEnv makes the test binary run pushward run on helperScript instead of
@@ -26,6 +29,9 @@ const (
 	// named by resultEnv.
 	scriptEnv = "PUSHWARD_RUN_TEST_SCRIPT"
 	resultEnv = "PUSHWARD_RUN_TEST_RESULT"
+	// dieEnv makes it die like the command, as the pushward binary does,
+	// once the result is written, or exit with the run's code.
+	dieEnv = "PUSHWARD_RUN_TEST_DIE"
 )
 
 func TestMain(m *testing.M) {
@@ -53,6 +59,10 @@ func runScript(script, result string) int {
 	line := fmt.Sprintf("%d|%s|%d", code, state, len(f.sent("createNotification")))
 	if err := os.WriteFile(result, []byte(line), 0o600); err != nil {
 		return 2
+	}
+	if os.Getenv(dieEnv) == "1" {
+		r.Die()
+		return code
 	}
 	return 0
 }
@@ -198,6 +208,66 @@ sleep 0.5; wait; echo "terms $n"; exit $n`
 			t.Errorf("output %q, missing %q", h.out, want)
 		}
 	}
+}
+
+// A command that dies of SIGINT, SIGTERM or SIGHUP leaves pushward dying of
+// the same signal once the card has ended, which a shell reads as 128 plus
+// it, as it would the command's death. Pushward started with the signal
+// ignored cannot die of it, and exits 128 plus it.
+func TestDiesLikeCommand(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP} {
+		name := unix.SignalName(sig)
+		t.Run(name, func(t *testing.T) {
+			if signal.Ignored(sig) {
+				t.Skipf("started with %s ignored, which the command inherits", name)
+			}
+			result := filepath.Join(t.TempDir(), "result")
+			c := exec.Command(self) // #nosec G204 -- the test binary
+			c.Env = append(os.Environ(), scriptEnv+"=kill -"+strings.TrimPrefix(name, "SIG")+" $$", resultEnv+"="+result, dieEnv+"=1")
+			// No terminal: the command's death is its own, not a stop.
+			c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+			err := c.Run()
+			if ws, ok := waitStatus(err); !ok || !ws.Signaled() || ws.Signal() != sig {
+				t.Errorf("pushward ended with %v, want death by %s", err, name)
+			}
+			want := fmt.Sprintf("%d|Stopped (%s)|1", 128+int(sig), name)
+			if b, err := os.ReadFile(result); err != nil || string(b) != want { // #nosec G304 -- a file in the test's own temp dir
+				t.Errorf("result %q (%v), want %q", b, err, want)
+			}
+		})
+	}
+
+	t.Run("ignored", func(t *testing.T) {
+		perl, err := exec.LookPath("perl")
+		if err != nil {
+			t.Skip("needs perl, to die of a SIGINT it inherits ignored")
+		}
+		result := filepath.Join(t.TempDir(), "result")
+		c := exec.Command("sh", "-c", `trap "" INT; exec "$0"`, self) // #nosec G204 -- the test binary
+		c.Env = append(os.Environ(), scriptEnv+"=exec "+perl+` -e '$SIG{INT} = "DEFAULT"; kill "INT", $$; sleep 5'`, resultEnv+"="+result, dieEnv+"=1")
+		c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		err = c.Run()
+		if ws, ok := waitStatus(err); !ok || ws.Signaled() || ws.ExitStatus() != 128+int(syscall.SIGINT) {
+			t.Errorf("pushward ended with %v, want exit 130", err)
+		}
+		if b, err := os.ReadFile(result); err != nil || string(b) != "130|Stopped (SIGINT)|1" { // #nosec G304 -- a file in the test's own temp dir
+			t.Errorf("result %q (%v)", b, err)
+		}
+	})
+}
+
+// waitStatus is how a process that Wait reported err for ended.
+func waitStatus(err error) (syscall.WaitStatus, bool) {
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) {
+		return 0, false
+	}
+	ws, ok := ee.Sys().(syscall.WaitStatus)
+	return ws, ok
 }
 
 // scriptRun is the test binary running pushward run on a script.

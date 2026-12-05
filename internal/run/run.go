@@ -91,6 +91,21 @@ type Runner struct {
 	OwnGroup func() bool
 
 	warnOnce sync.Once
+	// exited is how the command ended, for Die.
+	exited *os.ProcessState
+}
+
+// Die has pushward die of the signal the command died of, when that was
+// SIGINT, SIGTERM or SIGHUP; it is for once Run has returned and the card has
+// ended. A shell running a script waits for a command Ctrl-C reached, and
+// stops the script only when the command died of it: one that exits 130 has
+// handled Ctrl-C, and the script goes on. Die returns when pushward lives on
+// (it ignores the signal, as under nohup or in a shell's background job), and
+// the exit code Run returned stands. On Windows it does nothing.
+func (r *Runner) Die() {
+	if r.exited != nil {
+		dieOf(r.exited)
+	}
 }
 
 // warn tells the user, once per run, that PushWard is out of the picture.
@@ -164,6 +179,7 @@ type pipe struct {
 // not exist and 126 for one that cannot run.
 func (r *Runner) Run(ctx context.Context, argv []string) int {
 	o := r.Opts.withDefaults()
+	r.exited = nil
 	log := newOutputLog()
 	log.parse = chooseParser(o.Progress, argv)
 	if o.Name == "" {
@@ -341,6 +357,7 @@ wait:
 	code, sig := 1, ""
 	if ps := cmd.ProcessState; ps != nil {
 		code, sig = exitStatus(ps)
+		r.exited = ps
 	}
 	race := stopRace
 	if r.Call == nil {

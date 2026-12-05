@@ -18,7 +18,10 @@ command starts at once with your stdin, stdout and stderr, and pushward
 exits with its exit code (128 plus the signal for one that died of a
 signal). Ctrl-C, Ctrl-\, SIGTERM and SIGHUP reach the command, and pushward
 waits for it to exit; a signal pushward was started with ignored (nohup)
-stays ignored in the command. With no terminal (CI, cron, a service) the
+stays ignored in the command. When the command dies of Ctrl-C, SIGTERM or
+SIGHUP, pushward dies of the same signal once the card has ended (macOS
+and Linux), so a script running it stops on Ctrl-C as it would without
+pushward. With no terminal (CI, cron, a service) the
 command gets a process group of its own and pushward passes a stop on to
 that whole group, so a CI runner that signals the job's process group
 reaches the command once. Under systemd use KillMode=mixed: the default
@@ -73,7 +76,12 @@ Flags go before the command; -- ends them.`,
 			} else {
 				r.Call = a.directCall(c)
 			}
-			if code := r.Run(cmd.Context(), argv); code != 0 {
+			code := r.Run(cmd.Context(), argv)
+			if a.DieLikeCommand {
+				// Returns when pushward lives on, to exit with code.
+				r.Die()
+			}
+			if code != 0 {
 				return &exitStatus{code}
 			}
 			return nil

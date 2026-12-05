@@ -6,7 +6,9 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"slices"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -97,6 +99,28 @@ func quietPipe() (stop func()) {
 	ch := make(chan os.Signal, 1)
 	signal.Notify(ch, syscall.SIGPIPE)
 	return func() { signal.Stop(ch) }
+}
+
+// dieSignals are the deaths of the command pushward dies of in turn. SIGQUIT
+// is not among them, as Go's default for it dumps pushward's goroutines, nor
+// SIGPIPE, SIGKILL or a crash: for those pushward exits 128 plus the signal.
+var dieSignals = []syscall.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP}
+
+// dieOf sends pushward the signal the command died of, with Go's default for
+// it back, which dies of it. It returns when pushward ignores the signal, or
+// lives on all the same.
+func dieOf(ps *os.ProcessState) {
+	ws, ok := ps.Sys().(syscall.WaitStatus)
+	if !ok || !ws.Signaled() || !slices.Contains(dieSignals, ws.Signal()) || signal.Ignored(ws.Signal()) {
+		return
+	}
+	signal.Reset(ws.Signal())
+	if syscall.Kill(syscall.Getpid(), ws.Signal()) == nil {
+		// Another thread may take the signal: give it a moment. As PID 1,
+		// which signals with the default action do not reach, Go exits 128
+		// plus the signal itself.
+		time.Sleep(200 * time.Millisecond)
+	}
 }
 
 // exitStatus is the exit code to leave with, 128 plus the signal as a shell

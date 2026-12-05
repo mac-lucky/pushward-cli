@@ -64,6 +64,9 @@ type App struct {
 	Getenv func(string) string
 	// Rand supplies encryption keys and nonces; nil means crypto/rand.
 	Rand io.Reader
+	// DieLikeCommand lets pushward run die of the signal its command died
+	// of. NewApp sets it; a test's App leaves it off, or the test would die.
+	DieLikeCommand bool
 
 	// Body is the last successful API response, which the GitHub Action
 	// turns into step outputs.
@@ -105,6 +108,8 @@ func NewApp(version, commit, date string) *App {
 		HTTP:      &http.Client{},
 		Now:       time.Now,
 		Getenv:    os.Getenv,
+
+		DieLikeCommand: true,
 	}
 }
 
