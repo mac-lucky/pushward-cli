@@ -53,8 +53,8 @@ func beWitness() {
 		os.Exit(0)
 	}()
 	for sig := range ch {
-		if s, ok := sig.(syscall.Signal); ok {
-			if _, err := os.Stdout.Write([]byte{byte(s)}); err != nil {
+		if s, ok := sig.(syscall.Signal); ok && s > 0 && s < 256 {
+			if _, err := os.Stdout.Write([]byte{byte(s)}); err != nil { // #nosec G115 -- checked to fit a byte above
 				return
 			}
 		}
