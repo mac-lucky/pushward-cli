@@ -53,9 +53,9 @@ prints the JSON or CSV unchanged, for jq. Packer gives no count of the
 steps ahead, so its card has no bar. --progress off reads nothing,
 --progress terraform or packer reads a command auto does not recognise.
 
-What leaves this machine: the card's name and the last line of output, with
-values that look like keys or passwords masked first, which catches the
-obvious ones, not all. Live Activities are not end-to-end encrypted; the
+What leaves this machine: the card's name, the last line of output on the
+card and the last few lines in the notification, with values that look like
+keys or passwords masked first, which catches the obvious ones, not all. Live Activities are not end-to-end encrypted; the
 notification is when an encryption key is set. --no-output keeps the
 output off the card and out of the notification.
 
@@ -73,8 +73,9 @@ an update to keep it, from the same budget. The card is deleted 15 minutes
 after it ends. When
 no key is set, or PushWard is slow, down or refuses the key, the command
 runs all the same and pushward prints one warning. Once the command has
-exited, pushward waits at most 10 seconds for PushWard; Ctrl-C cuts that
-to a second.
+exited, pushward waits up to 2 seconds for its last output, then up to 5
+for a card not yet started and 10 for the end and the notification (18 at
+the most); Ctrl-C cuts what is left to a second.
 
 Flags go before the command; -- ends them.`,
 		Args: checkArgs,
