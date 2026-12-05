@@ -68,38 +68,45 @@ func TestTerminalGetsTerminal(t *testing.T) {
 // size: the real terminal's SIGWINCH may reach it before pushward has resized
 // its terminal, and that terminal, nobody's controlling one, tells nobody.
 // Here the real terminal is the test's pty, which tells nobody either, so the
-// command hears of the change from pushward alone.
+// command hears of the change from pushward alone, and so do the processes it
+// started, like a progress bar in a script or a make recipe.
 func TestResizeReachesCommand(t *testing.T) {
-	master, tty, err := pty.Open()
-	if err != nil {
-		t.Skipf("no pty here: %v", err)
-	}
-	defer master.Close()
-	defer tty.Close()
-	if err := pty.Setsize(master, &pty.Winsize{Rows: 24, Cols: 80}); err != nil {
-		t.Fatal(err)
-	}
-	wrote := make(chan string, 64)
-	seen := &syncBuffer{wrote: wrote}
-	go func() { _, _ = io.Copy(seen, master) }()
+	const listen = `trap 'stty size <&1; exit 0' WINCH; echo ready; while :; do sleep 0.1; done`
+	for name, argv := range map[string][]string{
+		"the command":          {"sh", "-c", listen},
+		"a process it started": {"sh", "-c", `sh -c "$0"; exit $?`, listen},
+	} {
+		t.Run(name, func(t *testing.T) {
+			master, tty, err := pty.Open()
+			if err != nil {
+				t.Skipf("no pty here: %v", err)
+			}
+			defer master.Close()
+			defer tty.Close()
+			if err := pty.Setsize(master, &pty.Winsize{Rows: 24, Cols: 80}); err != nil {
+				t.Fatal(err)
+			}
+			wrote := make(chan string, 64)
+			seen := &syncBuffer{wrote: wrote}
+			go func() { _, _ = io.Copy(seen, master) }()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	r := &Runner{Stdin: strings.NewReader(""), Stdout: tty, Stderr: &syncBuffer{}, FromTerminal: func() bool { return false }}
-	done := make(chan int, 1)
-	go func() {
-		done <- r.Run(ctx, []string{"sh", "-c", `trap 'stty size <&1; exit 0' WINCH; echo ready; while :; do sleep 0.1; done`})
-	}()
-	waitFor(t, wrote, "ready")
-	if err := pty.Setsize(master, &pty.Winsize{Rows: 40, Cols: 100}); err != nil {
-		t.Fatal(err)
-	}
-	if err := syscall.Kill(syscall.Getpid(), syscall.SIGWINCH); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, wrote, "40 100")
-	if code := <-done; code != 0 {
-		t.Errorf("exit %d", code)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			r := &Runner{Stdin: strings.NewReader(""), Stdout: tty, Stderr: &syncBuffer{}, FromTerminal: func() bool { return false }}
+			done := make(chan int, 1)
+			go func() { done <- r.Run(ctx, argv) }()
+			waitFor(t, wrote, "ready")
+			if err := pty.Setsize(master, &pty.Winsize{Rows: 40, Cols: 100}); err != nil {
+				t.Fatal(err)
+			}
+			if err := syscall.Kill(syscall.Getpid(), syscall.SIGWINCH); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, wrote, "40 100")
+			if code := <-done; code != 0 {
+				t.Errorf("exit %d", code)
+			}
+		})
 	}
 }
 

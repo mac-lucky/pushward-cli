@@ -36,14 +36,15 @@ func resize(t, master *os.File) bool {
 // watchSize keeps the command's terminal the size of t as the window
 // changes. The command hears of a change from the real terminal, maybe before
 // its own has the new size, and its own tells nobody (it is no process's
-// controlling terminal): so once it is resized, the command is told again.
+// controlling terminal): so once it is resized, the command is told again,
+// and so is every process it started.
 func watchSize(t, master *os.File, p *os.Process) (stop func()) {
 	ch := make(chan os.Signal, 1)
 	signal.Notify(ch, syscall.SIGWINCH)
 	done, stopped := make(chan struct{}), make(chan struct{})
 	changed := func() {
 		if resize(t, master) {
-			_ = p.Signal(syscall.SIGWINCH)
+			tellResized(p)
 		}
 	}
 	go func() {
@@ -63,5 +64,16 @@ func watchSize(t, master *os.File, p *os.Process) (stop func()) {
 		signal.Stop(ch)
 		close(done)
 		<-stopped
+	}
+}
+
+// tellResized sends SIGWINCH to pushward's process group, where the command
+// and what it starts (a script's progress bar, a make recipe) are, as the real
+// terminal does; pushward hears it too and finds the size unchanged. A command
+// that has left the group is told on its own.
+func tellResized(p *os.Process) {
+	_ = syscall.Kill(0, syscall.SIGWINCH)
+	if pg, err := syscall.Getpgid(p.Pid); err != nil || pg != syscall.Getpgrp() {
+		_ = p.Signal(syscall.SIGWINCH)
 	}
 }
