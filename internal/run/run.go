@@ -341,10 +341,12 @@ func (r *Runner) Run(ctx context.Context, argv []string) int {
 	cardDone := make(chan struct{})
 	live, stopLive := context.WithCancel(calls)
 	defer stopLive()
+	begun, stopBegin := context.WithCancel(calls)
+	defer stopBegin()
 	if r.Call != nil {
 		go func() {
 			defer close(cardDone)
-			c.run(calls, live, exited)
+			c.run(calls, begun, live, exited)
 		}()
 	} else {
 		close(cardDone)
@@ -385,8 +387,11 @@ wait:
 			break wait
 		}
 	}
-	// A start or an update still under way is no use now: the end goes next.
+	// An update still under way is no use now, and a create or a start
+	// gets a little longer: the end goes next.
 	stopLive()
+	beginWithin := o.EndWithin / 2
+	defer time.AfterFunc(beginWithin, stopBegin).Stop()
 	if r.afterExit != nil {
 		r.afterExit()
 	}
@@ -410,7 +415,7 @@ wait:
 	}
 
 	exited <- outcome{code: code, signal: sig, stopped: stopped, took: time.Since(c.started)}
-	after.end(cardDone, cancelCalls, o.EndWithin)
+	after.end(cardDone, cancelCalls, beginWithin+o.EndWithin)
 	return code
 }
 

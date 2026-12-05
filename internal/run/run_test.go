@@ -733,19 +733,19 @@ func (f *fakeAPI) kinds() []string {
 	return out
 }
 
-// A slow PushWard still gets the card ended: once the command exits, a start
-// or an update still under way is cut short and the end goes out with all of
-// its time, never after an update that no longer matters. A card that never
-// started is not started once the command has exited.
+// A slow PushWard still gets the card ended: once the command exits, an
+// update still under way is cut short and the end goes out with all of its
+// time, never after an update that no longer matters. A command that exits
+// before its card is up still gets it, ended at once, unless PushWard keeps
+// the create waiting past half of EndWithin.
 func TestSlowPushWardEnds(t *testing.T) {
 	needShell(t)
 	for name, tc := range map[string]struct {
-		delay  map[string]time.Duration
-		deaf   bool
-		slug   string
-		script string
-		every  time.Duration
-		want   []string
+		delay     map[string]time.Duration
+		endWithin time.Duration
+		script    string
+		every     time.Duration
+		want      []string
 	}{
 		// Seconds a call: the command exits while the start is under way.
 		"every call slow": {
@@ -761,35 +761,29 @@ func TestSlowPushWardEnds(t *testing.T) {
 			every:  50 * time.Millisecond,
 			want:   []string{"createActivity", "start", "update", "end"},
 		},
-		// The create is under way when the command exits: the card of this
-		// run's own that it may have made is deleted, never started.
-		"create cut short": {
-			delay:  map[string]time.Duration{"createActivity": 2 * time.Second},
+		"quick command": {
 			script: "exit 0",
-			want:   []string{"createActivity", "deleteActivity"},
+			want:   []string{"createActivity", "start", "end"},
 		},
-		// The create lands after the command exited: no start, and the
-		// card is deleted, or on a --slug ended, as an earlier run's may
-		// still show.
-		"exited before the start": {
-			delay:  map[string]time.Duration{"createActivity": 300 * time.Millisecond},
-			deaf:   true,
+		"create slow": {
+			delay:  map[string]time.Duration{"createActivity": 1500 * time.Millisecond},
 			script: "exit 0",
-			want:   []string{"createActivity", "deleteActivity"},
+			want:   []string{"createActivity", "start", "end"},
 		},
-		"exited before the start, --slug": {
-			delay:  map[string]time.Duration{"createActivity": 300 * time.Millisecond},
-			deaf:   true,
-			slug:   "nightly",
-			script: "exit 0",
-			want:   []string{"createActivity", "end"},
+		// The create still hangs half of EndWithin after the exit: the card
+		// of this run's own it may have made is deleted, never started.
+		"create hangs": {
+			delay:     map[string]time.Duration{"createActivity": time.Minute},
+			endWithin: time.Second,
+			script:    "exit 0",
+			want:      []string{"createActivity", "deleteActivity"},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			f := &fakeAPI{delay: tc.delay, deaf: tc.deaf}
+			f := &fakeAPI{delay: tc.delay}
 			var exitedAt time.Time
-			r := runWith(t, f, Options{Slug: tc.slug, Every: tc.every}, func(r *Runner) {
+			r := runWith(t, f, Options{Every: tc.every, EndWithin: tc.endWithin}, func(r *Runner) {
 				r.afterExit = func() { exitedAt = time.Now() }
 			}, "sh", "-c", tc.script)
 			took := time.Since(exitedAt)
@@ -803,7 +797,7 @@ func TestSlowPushWardEnds(t *testing.T) {
 			if r.stderr.String() != "" {
 				t.Errorf("stderr %q", r.stderr)
 			}
-			if took > 3*time.Second {
+			if took > 4*time.Second {
 				t.Errorf("returned %s after the command exited", took)
 			}
 		})
