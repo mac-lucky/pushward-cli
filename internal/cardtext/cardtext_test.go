@@ -63,3 +63,33 @@ func TestKeyLines(t *testing.T) {
 		t.Error("in the key after its END line")
 	}
 }
+
+// Credential shapes masked by their prefix or their shape, which pushward run
+// and the agent hooks both send through Mask. The values are put together
+// from pieces, so no secret scanner takes the source for a leak.
+func TestMaskCredentialShapes(t *testing.T) {
+	body := "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4z"
+	jwtValue := "ey" + "JhbGciOiJSUzI1NiJ9" + ".ey" + "JzdWIiOiJzeXN0ZW06c2EifQ" + "." + body
+	for name, tc := range map[string]struct{ in, want string }{
+		"jwt":            {jwtValue, Masked},
+		"jwt in a line":  {"got " + jwtValue + " back", "got " + Masked + " back"},
+		"google":         {"using ya" + "29." + body, "using " + Masked},
+		"vault":          {"token                hv" + "s." + body, "token                " + Masked},
+		"vault batch":    {"hv" + "b." + body, Masked},
+		"gitlab":         {"export GL=gl" + "pat-" + body[:20], "export GL=" + Masked},
+		"table":          {"token_accessor       " + body[:24], "token_accessor       " + Masked},
+		"table, tab":     {"client_secret\t" + body, "client_secret\t" + Masked},
+		"table in lines": {"Key    Value\napi_key  " + body + "\nttl    768h", "Key    Value\napi_key  " + Masked + "\nttl    768h"},
+		// Values that are not keys stay.
+		"short value": {"token_duration       768h", "token_duration       768h"},
+		"word value":  {"token_renewable      true", "token_renewable      true"},
+		"path value":  {"secret_file    /etc/app/secret-2024.yaml", "secret_file    /etc/app/secret-2024.yaml"},
+		"one space":   {"token " + body[:20] + " expired", "token " + body[:20] + " expired"},
+		"author":      {"author         jsmith1234567890ab", "author         jsmith1234567890ab"},
+		"no jwt":      {"eyJustAWord.eyJustAnother", "eyJustAWord.eyJustAnother"},
+	} {
+		if got := Mask(tc.in); got != tc.want {
+			t.Errorf("%s: %q, want %q", name, got, tc.want)
+		}
+	}
+}

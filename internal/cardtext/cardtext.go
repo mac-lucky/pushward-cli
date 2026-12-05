@@ -51,9 +51,18 @@ func OneLine(s string) string {
 }
 
 var (
-	// Tokens known by their prefix, whole. A console session (hls_) is
-	// base62 only, which ffmpeg's -hls_segment_filename and the like are not.
-	prefixedToken = regexp.MustCompile(`\b(?:(?:hlk_|hla_|hlw_|ghp_|gho_|ghs_|github_pat_|sk-|xoxb-|xoxp-|AKIA)[A-Za-z0-9_-]{8,}|hls_[A-Za-z0-9]{20,})`)
+	// Tokens known by their prefix, whole: PushWard, GitHub, GitLab,
+	// OpenAI, Slack and AWS keys, Google access tokens and Vault tokens. A
+	// console session (hls_) is base62 only, which ffmpeg's
+	// -hls_segment_filename and the like are not.
+	prefixedToken = regexp.MustCompile(`\b(?:(?:hlk_|hla_|hlw_|ghp_|gho_|ghs_|github_pat_|glpat-|sk-|xoxb-|xoxp-|AKIA)[A-Za-z0-9_-]{8,}|hls_[A-Za-z0-9]{20,}|(?:ya29|hv[sbr])\.[A-Za-z0-9_.-]{20,})`)
+	// A JSON Web Token (kubectl create token, an OIDC id token): a header
+	// and a payload, each base64url JSON, and a signature.
+	jwt = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*`)
+	// A secret's name and its value in two columns, as vault token create
+	// and the like print them: the name first on its line, two spaces or a
+	// tab, and a value with a key's length.
+	tableValue = regexp.MustCompile(`(?im)^(\s*[A-Za-z0-9_-]*(?:token|secret|password|passwd|api_key|api-key|apikey|auth)[A-Za-z0-9_-]*(?:  +|\t+))([^\s"']{16,})\s*$`)
 	// Bearer or Basic and its credentials.
 	authScheme = regexp.MustCompile(`(?i)\b(bearer|basic)(\s+)([A-Za-z0-9._~+/=-]{8,})`)
 	// An Authorization header with any scheme (Token, Bot, Digest...): the
@@ -91,6 +100,14 @@ var (
 func Mask(s string) string {
 	s = pemKey.ReplaceAllString(s, "${1}\n"+Masked+"\n${2}")
 	s = prefixedToken.ReplaceAllString(s, Masked)
+	s = jwt.ReplaceAllString(s, Masked)
+	s = tableValue.ReplaceAllStringFunc(s, func(m string) string {
+		p := tableValue.FindStringSubmatch(m)
+		if !secretWord.MatchString(authorWord.ReplaceAllString(p[1], "")) || !keyLike(p[2]) {
+			return m
+		}
+		return p[1] + Masked
+	})
 	s = authScheme.ReplaceAllStringFunc(s, func(m string) string {
 		p := authScheme.FindStringSubmatch(m)
 		if !credentialLike(p[3]) {
@@ -128,6 +145,12 @@ func Mask(s string) string {
 		})
 	}
 	return s
+}
+
+// keyLike tells a key from a word or a path in a table's value column: it
+// has letters and digits, and no slash.
+func keyLike(s string) bool {
+	return strings.ContainsAny(s, "0123456789") && strings.ContainsAny(strings.ToLower(s), "abcdefghijklmnopqrstuvwxyz") && !strings.Contains(s, "/")
 }
 
 // credentialLike tells credentials after Bearer or Basic from words: they
