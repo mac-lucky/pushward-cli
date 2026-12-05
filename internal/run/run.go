@@ -62,6 +62,10 @@ const (
 	// stopGrace is what is left of pushward's waits once the command has
 	// exited and a stop signal comes: enough for a call under way to land.
 	stopGrace = time.Second
+	// stopRace is how long an exit waits for a stop signal still on its
+	// way: Ctrl-C or a SIGTERM to the whole process group reaches the command
+	// and pushward at once, and Go hands pushward the signal a moment later.
+	stopRace = 100 * time.Millisecond
 )
 
 // Runner runs one command.
@@ -318,20 +322,19 @@ wait:
 			stopped = true
 			_ = cmd.Process.Signal(terminate)
 		case <-waited:
-			// A stop that came with the exit is the one that ended the
-			// command (Ctrl-C reaches it and pushward at once), not a
-			// second one.
-			for pending := true; pending; {
-				select {
-				case <-sigs:
-					stopped = true
-				default:
-					pending = false
-				}
-			}
 			break wait
 		}
 	}
+	code, sig := 1, ""
+	if ps := cmd.ProcessState; ps != nil {
+		code, sig = exitStatus(ps)
+	}
+	race := stopRace
+	if r.Call == nil {
+		// Only the card cares whether the command was stopped.
+		race = 0
+	}
+	stopped = stoppedWithExit(stopped, sigs, sig, fromTerminal, race)
 	if !after.wait(drained, drainWait) {
 		// Something the command started still holds its output: stop
 		// reading it.
@@ -340,13 +343,39 @@ wait:
 		}
 	}
 
-	code, sig := 1, ""
-	if ps := cmd.ProcessState; ps != nil {
-		code, sig = exitStatus(ps)
-	}
 	exited <- outcome{code: code, signal: sig, stopped: stopped, took: time.Since(c.started)}
 	after.end(cardDone, cancelCalls, o.EndWithin)
 	return code
+}
+
+// stoppedWithExit reports whether the command's exit counts as a stop, given
+// whether pushward was told to stop while it ran (stopped) and the signal the
+// command died of (sig). Ctrl-C reaches the command and pushward at once, and
+// the command may be gone before pushward hears of it: so a command that died
+// of the terminal's Ctrl-C or Ctrl-\ is stopped, and any other exit waits up
+// to race for a stop still on its way. A stop that came with the exit is the
+// one that ended the command, not a second one, so it is taken from sigs.
+func stoppedWithExit(stopped bool, sigs <-chan os.Signal, sig string, fromTerminal func() bool, race time.Duration) bool {
+	if !stopped && (sig == "SIGINT" || sig == "SIGQUIT") && fromTerminal() {
+		stopped = true
+	}
+	if !stopped && sigs != nil && race > 0 {
+		t := time.NewTimer(race)
+		select {
+		case <-sigs:
+			stopped = true
+		case <-t.C:
+		}
+		t.Stop()
+	}
+	for {
+		select {
+		case <-sigs:
+			stopped = true
+		default:
+			return stopped
+		}
+	}
 }
 
 // afterExit bounds pushward's own waits once the command has exited or failed

@@ -3,8 +3,12 @@
 package run
 
 import (
+	"bytes"
 	"context"
 	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -97,4 +101,93 @@ func TestResizeReachesCommand(t *testing.T) {
 	if code := <-done; code != 0 {
 		t.Errorf("exit %d", code)
 	}
+}
+
+// Ctrl-C at the terminal reaches the command and pushward at once, and the
+// command may be gone before pushward hears of it. The run ends as stopped all
+// the same, grey and with no notification, whether the command dies of it or
+// exits on it. A few runs each, since which comes first varies.
+func TestTerminalCtrlC(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct{ script, want string }{
+		"dies of it":  {`echo ready; exec sleep 30`, "130|Stopped (SIGINT)|0"},
+		"exits on it": {`trap "exit 1" INT; echo ready; while :; do sleep 0.05; done`, "1|Stopped|0"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			for i := range 3 {
+				if got := ctrlCInTerminal(t, self, tc.script); got != tc.want {
+					t.Errorf("run %d: %q, want %q", i, got, tc.want)
+				}
+			}
+		})
+	}
+}
+
+// ctrlCInTerminal runs pushward run on script as the foreground job of a
+// terminal of its own, presses Ctrl-C there once the script is ready and
+// returns what runInTerminal wrote.
+func ctrlCInTerminal(t *testing.T, self, script string) string {
+	t.Helper()
+	master, tty, err := pty.Open()
+	if err != nil {
+		t.Skipf("no pty here: %v", err)
+	}
+	defer master.Close()
+	result := filepath.Join(t.TempDir(), "result")
+	c := exec.Command(self) // #nosec G204 -- the test binary
+	c.Env = append(os.Environ(), terminalEnv+"="+script, resultEnv+"="+result)
+	c.Stdin, c.Stdout, c.Stderr = tty, tty, tty
+	// A session whose terminal is the pty: pushward and the command are its
+	// foreground job, which Ctrl-C goes to.
+	c.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	_ = tty.Close()
+	ready := make(chan struct{})
+	go func() {
+		var seen []byte
+		buf := make([]byte, 4096)
+		said := false
+		for {
+			n, err := master.Read(buf)
+			seen = append(seen, buf[:n]...)
+			if !said && bytes.Contains(seen, []byte("ready")) {
+				said = true
+				close(ready)
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	waited := make(chan error, 1)
+	go func() { waited <- c.Wait() }()
+	select {
+	case <-ready:
+	case <-time.After(10 * time.Second):
+		_ = c.Process.Kill()
+		t.Fatal("the command never started")
+	}
+	if _, err := master.Write([]byte{3}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-waited:
+		if err != nil {
+			t.Fatalf("helper: %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		_ = c.Process.Kill()
+		t.Fatal("still running after Ctrl-C")
+	}
+	b, err := os.ReadFile(result) // #nosec G304 -- a file in the test's own temp dir
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }
