@@ -32,12 +32,27 @@ type apiCall struct {
 
 // fakeAPI answers every call with reply, or an empty object, after the
 // delay its kind has (kind), cut short by the call's context unless deaf.
+// marks, when set, is touched once the first call of kind markOn arrives.
 type fakeAPI struct {
-	mu    sync.Mutex
-	calls []apiCall
-	reply func(ctx context.Context, op string) error
-	delay map[string]time.Duration
-	deaf  bool
+	mu     sync.Mutex
+	calls  []apiCall
+	reply  func(ctx context.Context, op string) error
+	delay  map[string]time.Duration
+	deaf   bool
+	markOn string
+	marks  string
+}
+
+// untilMarked is a script that prints a line every 50 ms until the fake's
+// marks file exists (at most 15 s), so a run lasts until the call it waits
+// for went out however slow the machine is.
+func untilMarked(f *fakeAPI) string {
+	return fmt.Sprintf(`n=0; while [ ! -e '%s' ] && [ $n -lt 300 ]; do n=$((n+1)); echo "step $n"; sleep 0.05; done; `, f.marks)
+}
+
+// markWhen makes f touch a file in t's temp dir on the first call of kind k.
+func markWhen(t *testing.T, f *fakeAPI, k string) {
+	f.markOn, f.marks = k, filepath.Join(t.TempDir(), "marked")
 }
 
 // kind names a call for fakeAPI.delay: its op, or for updateActivity start,
@@ -64,6 +79,9 @@ func (f *fakeAPI) call(ctx context.Context, op string, params map[string]string,
 	f.mu.Lock()
 	f.calls = append(f.calls, apiCall{op, params, copied})
 	f.mu.Unlock()
+	if f.marks != "" && kind(op, body) == f.markOn {
+		_ = os.WriteFile(f.marks, nil, 0o600)
+	}
 	if d := f.delay[kind(op, body)]; d > 0 {
 		t := time.NewTimer(d)
 		if f.deaf {
@@ -625,9 +643,15 @@ func TestQuotaStopsUpdates(t *testing.T) {
 		}
 		return nil
 	}
-	r := runWith(t, f, Options{Every: 20 * time.Millisecond}, nil, "sh", "-c", `for i in 1 2 3 4 5 6 7 8 9 10; do echo "step $i"; sleep 0.05; done; exit 2`)
-	if got := strings.Join(f.kinds(), " "); got != "createActivity start update end createNotification" {
-		t.Errorf("calls %s", got)
+	markWhen(t, f, "update")
+	r := runWith(t, f, Options{Every: 20 * time.Millisecond}, nil, "sh", "-c", untilMarked(f)+`for i in 1 2 3 4 5; do echo "more $i"; sleep 0.05; done; exit 2`)
+	// The end and the notification go out side by side.
+	got := f.kinds()
+	if len(got) == 5 {
+		slices.Sort(got[3:])
+	}
+	if s := strings.Join(got, " "); s != "createActivity start update createNotification end" {
+		t.Errorf("calls %s", s)
 	}
 	if s := r.stderr.String(); strings.Count(s, "pushward:") != 1 || !strings.Contains(s, "429") {
 		t.Errorf("stderr %q", s)
@@ -749,7 +773,9 @@ func TestSlowPushWardEnds(t *testing.T) {
 		endWithin time.Duration
 		script    string
 		every     time.Duration
-		want      []string
+		// untilMarked runs the script once a call of this kind went out.
+		untilMarked string
+		want        []string
 	}{
 		// Seconds a call: the command exits while the start is under way.
 		"every call slow": {
@@ -760,10 +786,11 @@ func TestSlowPushWardEnds(t *testing.T) {
 		// An update that hangs is cut short by the exit, and no other one
 		// goes out after it.
 		"update hangs": {
-			delay:  map[string]time.Duration{"update": time.Minute},
-			script: "echo one; sleep 0.3; echo two; sleep 0.3; exit 0",
-			every:  50 * time.Millisecond,
-			want:   []string{"createActivity", "start", "update", "end"},
+			delay:       map[string]time.Duration{"update": time.Minute},
+			untilMarked: "update",
+			script:      "echo two; sleep 0.3; exit 0",
+			every:       50 * time.Millisecond,
+			want:        []string{"createActivity", "start", "update", "end"},
 		},
 		"quick command": {
 			script: "exit 0",
@@ -786,10 +813,15 @@ func TestSlowPushWardEnds(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			f := &fakeAPI{delay: tc.delay}
+			script := tc.script
+			if tc.untilMarked != "" {
+				markWhen(t, f, tc.untilMarked)
+				script = untilMarked(f) + script
+			}
 			var exitedAt time.Time
 			r := runWith(t, f, Options{Every: tc.every, EndWithin: tc.endWithin}, func(r *Runner) {
 				r.afterExit = func() { exitedAt = time.Now() }
-			}, "sh", "-c", tc.script)
+			}, "sh", "-c", script)
 			took := time.Since(exitedAt)
 			// The end and the notification go out side by side.
 			got := f.kinds()
