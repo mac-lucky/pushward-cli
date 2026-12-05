@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"slices"
 	"sync"
 	"time"
 
@@ -94,16 +95,19 @@ type Runner struct {
 
 	// Signals, when set, stands in for the process's stop signals.
 	Signals <-chan os.Signal
-	// FromTerminal reports whether an interrupt came from the terminal,
-	// which sent it to the command as well; nil asks the terminal.
-	FromTerminal func() bool
+	// Reached, when set, stands in for the signal witness: it reports
+	// whether sig, a stop signal pushward got, reached the command too,
+	// waiting up to wait to find out. pushward passes on the ones that did
+	// not.
+	Reached func(sig os.Signal, wait time.Duration) bool
 	// OwnGroup reports whether the command runs in a process group of its
 	// own, which stop signals are passed on to whole; nil does so when
 	// pushward has no controlling terminal.
 	OwnGroup func() bool
 
-	// afterExit, when set, is called once the command has exited.
-	afterExit func()
+	// afterExit, when set, is called once the command has exited, and
+	// witnessReady once the signal witness listens.
+	afterExit, witnessReady func()
 
 	warnOnce sync.Once
 	// exited is how the command ended, for Die.
@@ -367,9 +371,22 @@ func (r *Runner) Run(ctx context.Context, argv []string) int {
 		close(waited)
 	}()
 
-	fromTerminal := r.FromTerminal
-	if fromTerminal == nil {
-		fromTerminal = terminalSentInterrupt
+	t := &target{p: cmd.Process, own: group, reached: r.Reached}
+	if t.reached == nil {
+		if sigs != nil {
+			pg := 0
+			if group {
+				pg = cmd.Process.Pid
+			}
+			t.w = startWitness(pg, r.witnessReady)
+			defer t.w.close()
+		}
+		t.reached = func(sig os.Signal, wait time.Duration) bool {
+			if yes, known := t.w.reached(sig, time.Now(), wait); known {
+				return yes
+			}
+			return delivered(group, sig)
+		}
 	}
 	stopped := false
 	done := ctx.Done()
@@ -378,11 +395,11 @@ wait:
 		select {
 		case sig := <-sigs:
 			stopped = true
-			forward(cmd.Process, group, sig, fromTerminal)
+			t.forward(sig)
 		case <-done:
 			done = nil
 			stopped = true
-			send(cmd.Process, group, terminate)
+			t.send(terminate)
 		case <-waited:
 			break wait
 		}
@@ -396,8 +413,10 @@ wait:
 		r.afterExit()
 	}
 	code, sig := 1, ""
+	var died os.Signal
 	if ps := cmd.ProcessState; ps != nil {
 		code, sig = exitStatus(ps)
+		died = deathSignal(ps)
 		r.exited = ps
 	}
 	race := stopRace
@@ -405,7 +424,7 @@ wait:
 		// Only the card cares whether the command was stopped.
 		race = 0
 	}
-	stopped = stoppedWithExit(stopped, sigs, sig, fromTerminal, race)
+	stopped = stoppedWithExit(stopped, sigs, died, t.reached, race)
 	if !after.wait(drained, drainWait) {
 		// Something the command started still holds its output: stop
 		// reading it.
@@ -421,13 +440,14 @@ wait:
 
 // stoppedWithExit reports whether the command's exit counts as a stop, given
 // whether pushward was told to stop while it ran (stopped) and the signal the
-// command died of (sig). Ctrl-C reaches the command and pushward at once, and
+// command died of (died). Ctrl-C reaches the command and pushward at once, and
 // the command may be gone before pushward hears of it: so a command that died
-// of the terminal's Ctrl-C or Ctrl-\ is stopped, and any other exit waits up
-// to race for a stop still on its way. A stop that came with the exit is the
-// one that ended the command, not a second one, so it is taken from sigs.
-func stoppedWithExit(stopped bool, sigs <-chan os.Signal, sig string, fromTerminal func() bool, race time.Duration) bool {
-	if !stopped && (sig == "SIGINT" || sig == "SIGQUIT") && fromTerminal() {
+// of a stop signal sent to its group (the terminal's Ctrl-C or Ctrl-\) is
+// stopped, and any other exit waits up to race for a stop still on its way. A
+// stop that came with the exit is the one that ended the command, not a
+// second one, so it is taken from sigs.
+func stoppedWithExit(stopped bool, sigs <-chan os.Signal, died os.Signal, reached func(os.Signal, time.Duration) bool, race time.Duration) bool {
+	if !stopped && died != nil && slices.Contains(stopSignals, died) && reached(died, race) {
 		stopped = true
 	}
 	if !stopped && sigs != nil && race > 0 {
@@ -491,6 +511,35 @@ func (a *afterExit) end(done <-chan struct{}, cancel context.CancelFunc, d time.
 	select {
 	case <-done:
 	case <-time.After(time.Second):
+	}
+}
+
+// target is the command as stop signals reach it.
+type target struct {
+	p *os.Process
+	// own is true when the command leads a process group of its own, which
+	// signals go to whole, the witness included.
+	own bool
+	// w is the signal witness, nil without one.
+	w       *witness
+	reached func(sig os.Signal, wait time.Duration) bool
+}
+
+// send sends sig to the command, and to every process in its group when the
+// group is its own.
+func (t *target) send(sig os.Signal) {
+	if t.own {
+		t.w.sending(sig)
+	}
+	send(t.p, t.own, sig)
+}
+
+// forward passes on a stop signal pushward got, unless it reached the command
+// as well: a second one could cut its cleanup short. It waits up to
+// witnessWindow for the witness to say.
+func (t *target) forward(sig os.Signal) {
+	if !t.reached(sig, witnessWindow) {
+		t.send(sig)
 	}
 }
 

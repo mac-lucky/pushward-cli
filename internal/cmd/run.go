@@ -16,17 +16,19 @@ func newRunCmd(a *App) *cobra.Command {
 has been running, the last line of its output, and how it ended. The
 command starts at once with your stdin, stdout and stderr, and pushward
 exits with its exit code (128 plus the signal for one that died of a
-signal). Ctrl-C, Ctrl-\, SIGTERM and SIGHUP reach the command, and pushward
-waits for it to exit; a signal pushward was started with ignored (nohup)
-stays ignored in the command. When the command dies of Ctrl-C, SIGTERM or
-SIGHUP, pushward dies of the same signal once the card has ended (macOS
-and Linux), so a script running it stops on Ctrl-C as it would without
-pushward. With no terminal (CI, cron, a service) the
-command gets a process group of its own and pushward passes a stop on to
-that whole group, so a CI runner that signals the job's process group
-reaches the command once. Under systemd use KillMode=mixed: the default
-sends the stop to every process of the unit, and the command would get it
-twice. On a terminal (macOS and Linux) the command
+signal). Ctrl-C, Ctrl-\, SIGTERM and SIGHUP reach the command once, from
+the terminal, from a process that signals pushward (kill, timeout, an IDE)
+or from one that signals every process (systemd, a process-tree killer),
+and pushward waits for it to exit; a signal pushward was started with
+ignored (nohup) stays ignored in the command. To tell them apart pushward
+starts a helper, signal-witness, in the command's process group: a signal
+it got too reached the command already. When the command dies of Ctrl-C,
+SIGTERM or SIGHUP, pushward dies of the same signal once the card has
+ended (macOS and Linux), so a script running it stops on Ctrl-C as it
+would without pushward. With no terminal (CI, cron, a service) the command
+gets a process group of its own, which a stop to pushward's group (a CI
+runner's) reaches through pushward. On a terminal (macOS and Linux) the
+command
 writes to a terminal of its own, so colours, progress bars and prompts work
 as before; in a pipe, from cron and on Windows its output goes through
 unchanged.

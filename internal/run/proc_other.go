@@ -19,9 +19,13 @@ func isolate(*exec.Cmd) func() { return func() {} }
 
 func send(p *os.Process, _ bool, sig os.Signal) { _ = p.Signal(sig) }
 
-// forward has nothing to do: the console delivers Ctrl-C to every process
-// attached to it, the command included.
-func forward(*os.Process, bool, os.Signal, func() bool) {}
+// delivered: the console delivers Ctrl-C to every process attached to it,
+// the command included, so pushward passes nothing on.
+func delivered(bool, os.Signal) bool { return true }
+
+func startWitness(int, func()) *witness { return nil }
+
+func deathSignal(*os.ProcessState) os.Signal { return nil }
 
 func terminalSentInterrupt() bool { return true }
 

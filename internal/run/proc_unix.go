@@ -50,15 +50,13 @@ func send(p *os.Process, own bool, sig os.Signal) {
 	_ = p.Signal(sig)
 }
 
-// forward passes sig on to the command. Ctrl-C and Ctrl-\ from the terminal
-// are not when the command shares pushward's group: the terminal sends them
-// to every process in its foreground group, the command included, and a
-// second one could cut its cleanup short.
-func forward(p *os.Process, own bool, sig os.Signal, fromTerminal func() bool) {
-	if !own && (sig == syscall.SIGINT || sig == syscall.SIGQUIT) && fromTerminal() {
-		return
-	}
-	send(p, own, sig)
+// delivered guesses, with no witness to tell, whether sig reached the command
+// as well as pushward: Ctrl-C and Ctrl-\ do when the command shares
+// pushward's group and that is the terminal's foreground job, which the
+// terminal sends them to. A SIGINT another process sent pushward alone looks
+// the same, and is not passed on.
+func delivered(own bool, sig os.Signal) bool {
+	return !own && (sig == syscall.SIGINT || sig == syscall.SIGQUIT) && terminalSentInterrupt()
 }
 
 // inheritIgnored ignores SIGQUIT when pushward was started with SIGINT
@@ -121,6 +119,14 @@ func dieOf(ps *os.ProcessState) {
 		// plus the signal itself.
 		time.Sleep(200 * time.Millisecond)
 	}
+}
+
+// deathSignal is the signal the command died of, nil when it exited.
+func deathSignal(ps *os.ProcessState) os.Signal {
+	if ws, ok := ps.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+		return ws.Signal()
+	}
+	return nil
 }
 
 // exitStatus is the exit code to leave with, 128 plus the signal as a shell

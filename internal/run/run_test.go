@@ -138,11 +138,15 @@ type ran struct {
 	stdout, stderr *syncBuffer
 }
 
+// notReached stands in for a witness that never got the signal pushward got,
+// which pushward then passes on.
+func notReached(os.Signal, time.Duration) bool { return false }
+
 // runWith runs argv with a fake PushWard (nil for none) and opts.
 func runWith(t *testing.T, f *fakeAPI, opts Options, adjust func(*Runner), argv ...string) ran {
 	t.Helper()
 	out, errb := &syncBuffer{}, &syncBuffer{}
-	r := &Runner{Opts: opts, Stdin: strings.NewReader(""), Stdout: out, Stderr: errb, FromTerminal: func() bool { return false }}
+	r := &Runner{Opts: opts, Stdin: strings.NewReader(""), Stdout: out, Stderr: errb, Reached: notReached}
 	if f != nil {
 		r.Call = f.call
 	} else {
@@ -843,7 +847,7 @@ func TestEndRefusedWhileNotifying(t *testing.T) {
 		}
 		return []byte(`{}`), nil
 	}
-	r := &Runner{Call: call, Opts: Options{Slug: "s"}, Stdin: strings.NewReader(""), Stdout: &syncBuffer{}, Stderr: &syncBuffer{}, FromTerminal: func() bool { return false }}
+	r := &Runner{Call: call, Opts: Options{Slug: "s"}, Stdin: strings.NewReader(""), Stdout: &syncBuffer{}, Stderr: &syncBuffer{}, Reached: notReached}
 	if code := r.Run(context.Background(), []string{"sh", "-c", "exit 3"}); code != 3 {
 		t.Fatalf("exit %d", code)
 	}
@@ -878,7 +882,7 @@ func TestStopAfterExit(t *testing.T) {
 		errb := &syncBuffer{wrote: wrote}
 		out := &syncBuffer{wrote: wrote}
 		r := &Runner{Call: f.call, Opts: Options{CallTimeout: 20 * time.Second, EndWithin: 20 * time.Second}, Stdin: strings.NewReader(""),
-			Stdout: out, Stderr: errb, Signals: sigs, FromTerminal: func() bool { return false }}
+			Stdout: out, Stderr: errb, Signals: sigs, Reached: notReached}
 		done := make(chan int, 1)
 		go func() { done <- r.Run(context.Background(), tc.argv) }()
 		// The command printed its last line or pushward said it is missing;
@@ -954,8 +958,12 @@ func TestSignals(t *testing.T) {
 		sigs := make(chan os.Signal, 2)
 		wrote := make(chan string, 64)
 		out := &syncBuffer{wrote: wrote}
+		// The terminal sent Ctrl-C and Ctrl-\ to the command as well.
+		reached := func(s os.Signal, _ time.Duration) bool {
+			return tc.fromTerminal && (s == syscall.SIGINT || s == syscall.SIGQUIT)
+		}
 		r := &Runner{Call: f.call, Opts: Options{Slug: "s"}, Stdin: strings.NewReader(""), Stdout: out, Stderr: &syncBuffer{},
-			Signals: sigs, FromTerminal: func() bool { return tc.fromTerminal }, OwnGroup: func() bool { return tc.ownGroup }}
+			Signals: sigs, Reached: reached, OwnGroup: func() bool { return tc.ownGroup }}
 		done := make(chan int, 1)
 		go func() { done <- r.Run(context.Background(), []string{"sh", "-c", "echo ready; exec sleep 30"}) }()
 		waitFor(t, wrote, "ready")

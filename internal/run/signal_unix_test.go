@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -32,6 +33,10 @@ const (
 	// dieEnv makes it die like the command, as the pushward binary does,
 	// once the result is written, or exit with the run's code.
 	dieEnv = "PUSHWARD_RUN_TEST_DIE"
+	// readyEnv names a file it creates once the signal witness listens.
+	readyEnv = "PUSHWARD_RUN_TEST_READY"
+	// waitReady starts a script that waits for the witness.
+	waitReady = `while [ ! -e "$` + readyEnv + `" ]; do sleep 0.01; done; `
 )
 
 func TestMain(m *testing.M) {
@@ -51,6 +56,9 @@ func TestMain(m *testing.M) {
 func runScript(script, result string) int {
 	f := &fakeAPI{}
 	r := &Runner{Call: f.call, Opts: Options{Slug: "s"}, Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr}
+	if ready := os.Getenv(readyEnv); ready != "" {
+		r.witnessReady = func() { _ = os.WriteFile(ready, nil, 0o600) }
+	}
 	code := r.Run(context.Background(), []string{"sh", "-c", script})
 	state := ""
 	if ups := f.sent("updateActivity"); len(ups) > 0 {
@@ -104,7 +112,7 @@ func TestQuitSignal(t *testing.T) {
 	wrote := make(chan string, 64)
 	out := &syncBuffer{wrote: wrote}
 	errb := &syncBuffer{}
-	r := &Runner{Call: f.call, Opts: Options{Slug: "s"}, Stdin: strings.NewReader(""), Stdout: out, Stderr: errb, FromTerminal: func() bool { return false }}
+	r := &Runner{Call: f.call, Opts: Options{Slug: "s"}, Stdin: strings.NewReader(""), Stdout: out, Stderr: errb, Reached: notReached}
 	done := make(chan int, 1)
 	go func() { done <- r.Run(context.Background(), []string{"sh", "-c", "echo ready; exec sleep 30"}) }()
 	waitFor(t, wrote, "ready")
@@ -144,7 +152,7 @@ func TestStopJustAfterExit(t *testing.T) {
 		sigs := make(chan os.Signal, 1)
 		wrote := make(chan string, 64)
 		r := &Runner{Call: f.call, Opts: Options{Slug: "s"}, Stdin: strings.NewReader(""), Stdout: &syncBuffer{wrote: wrote}, Stderr: &syncBuffer{},
-			Signals: sigs, FromTerminal: func() bool { return false }}
+			Signals: sigs, Reached: notReached}
 		done := make(chan int, 1)
 		go func() { done <- r.Run(context.Background(), []string{"sh", "-c", tc.script}) }()
 		pid := readPID(t, wrote)
@@ -208,6 +216,56 @@ sleep 0.5; wait; echo "terms $n"; exit $n`
 			t.Errorf("output %q, missing %q", h.out, want)
 		}
 	}
+}
+
+// A stop sent to every process of the job one by one, as systemd's default
+// KillMode and process-tree killers do, reaches the command once: the
+// witness in the command's group got it too, so pushward does not pass it
+// on. The witness goes by a name of its own, so a pkill meant for pushward
+// does not reach it.
+func TestTreeStopReachesCommandOnce(t *testing.T) {
+	if _, err := exec.LookPath("pgrep"); err != nil {
+		t.Skip("needs pgrep")
+	}
+	const script = waitReady + `n=0; trap 'n=$((n+1))' TERM
+(trap 'exit 0' TERM; while :; do sleep 0.05; done) &
+echo $$
+while [ $n -eq 0 ]; do :; done
+sleep 0.5; wait; echo "terms $n"; exit $n`
+	h := startScript(t, script, func(c *exec.Cmd) {
+		c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	})
+	tree := descendants(t, h.cmd.Process.Pid)
+	var names []string
+	for _, pid := range tree {
+		out, _ := exec.Command("ps", "-o", "comm=", "-p", strconv.Itoa(pid)).Output() // #nosec G204 -- a pid
+		names = append(names, filepath.Base(strings.TrimSpace(string(out))))
+	}
+	if !slices.Contains(names, witnessName) {
+		t.Errorf("no %s among pushward's processes %v", witnessName, names)
+	}
+	for _, pid := range append([]int{h.cmd.Process.Pid}, tree...) {
+		_ = syscall.Kill(pid, syscall.SIGTERM)
+	}
+	if got := h.finish(t); got != "1|Stopped|0" || !strings.Contains(h.out.String(), "terms 1") {
+		t.Errorf("result %q, output %q", got, h.out)
+	}
+}
+
+// descendants lists the processes under pid, children first.
+func descendants(t *testing.T, pid int) []int {
+	t.Helper()
+	out, _ := exec.Command("pgrep", "-P", strconv.Itoa(pid)).Output() // #nosec G204 -- a pid
+	var all []int
+	for f := range strings.FieldsSeq(string(out)) {
+		child, err := strconv.Atoi(f)
+		if err != nil {
+			t.Fatalf("pgrep: %q", out)
+		}
+		all = append(all, child)
+		all = append(all, descendants(t, child)...)
+	}
+	return all
 }
 
 // A command that dies of SIGINT, SIGTERM or SIGHUP leaves pushward dying of
@@ -291,7 +349,7 @@ func startScript(t *testing.T, script string, setup func(*exec.Cmd)) *scriptRun 
 	wrote := make(chan string, 64)
 	h := &scriptRun{out: &syncBuffer{wrote: wrote}, result: filepath.Join(t.TempDir(), "result"), waited: make(chan error, 1)}
 	h.cmd = exec.Command(self) // #nosec G204 -- the test binary
-	h.cmd.Env = append(os.Environ(), scriptEnv+"="+script, resultEnv+"="+h.result)
+	h.cmd.Env = append(os.Environ(), scriptEnv+"="+script, resultEnv+"="+h.result, readyEnv+"="+filepath.Join(t.TempDir(), "ready"))
 	h.cmd.Stdout = h.out
 	setup(h.cmd)
 	if err := h.cmd.Start(); err != nil {
