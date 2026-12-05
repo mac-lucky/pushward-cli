@@ -70,10 +70,16 @@ func watchSize(t, master *os.File, p *os.Process) (stop func()) {
 // tellResized sends SIGWINCH to pushward's process group, where the command
 // and what it starts (a script's progress bar, a make recipe) are, as the real
 // terminal does; pushward hears it too and finds the size unchanged. A command
-// that has left the group is told on its own.
+// that leads a group of its own is told with that group instead, and one that
+// has left for another group is told on its own.
 func tellResized(p *os.Process) {
+	pg, err := syscall.Getpgid(p.Pid)
+	if err == nil && pg == p.Pid {
+		_ = syscall.Kill(-pg, syscall.SIGWINCH)
+		return
+	}
 	_ = syscall.Kill(0, syscall.SIGWINCH)
-	if pg, err := syscall.Getpgid(p.Pid); err != nil || pg != syscall.Getpgrp() {
+	if err != nil || pg != syscall.Getpgrp() {
 		_ = p.Signal(syscall.SIGWINCH)
 	}
 }

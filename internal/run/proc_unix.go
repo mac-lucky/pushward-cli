@@ -4,6 +4,7 @@ package run
 
 import (
 	"os"
+	"os/exec"
 	"os/signal"
 	"syscall"
 
@@ -18,14 +19,44 @@ var stopSignals = []os.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, s
 // terminate is what a cancelled run sends the command.
 var terminate os.Signal = syscall.SIGTERM
 
-// forward passes sig on to the command. Ctrl-C and Ctrl-\ from the terminal
-// are not: the terminal sends them to every process in its foreground group,
-// the command included, and a second one could cut its cleanup short.
-func forward(p *os.Process, sig os.Signal, fromTerminal func() bool) {
-	if (sig == syscall.SIGINT || sig == syscall.SIGQUIT) && fromTerminal() {
+// ownGroup reports whether the command gets a process group of its own: when
+// pushward has no controlling terminal (CI, cron, a service). A stop sent to
+// the whole group pushward is in, as GitLab Runner cancels a job, then
+// reaches the command only through pushward, once. With a terminal the
+// command stays in pushward's group, the terminal's job, so it can read the
+// terminal and Ctrl-C reaches it.
+func ownGroup() bool {
+	tty, _ := controllingTerminal()
+	return !tty
+}
+
+// isolate starts the command in a process group of its own. release is for
+// once the command has been waited for.
+func isolate(cmd *exec.Cmd) (release func()) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	return dieWithParent(cmd.SysProcAttr)
+}
+
+// send sends sig to the command, and to every process in its group when the
+// group is its own: they are the ones a signal to pushward's group reached
+// before.
+func send(p *os.Process, own bool, sig os.Signal) {
+	if s, ok := sig.(syscall.Signal); ok && own {
+		_ = syscall.Kill(-p.Pid, s)
 		return
 	}
 	_ = p.Signal(sig)
+}
+
+// forward passes sig on to the command. Ctrl-C and Ctrl-\ from the terminal
+// are not when the command shares pushward's group: the terminal sends them
+// to every process in its foreground group, the command included, and a
+// second one could cut its cleanup short.
+func forward(p *os.Process, own bool, sig os.Signal, fromTerminal func() bool) {
+	if !own && (sig == syscall.SIGINT || sig == syscall.SIGQUIT) && fromTerminal() {
+		return
+	}
+	send(p, own, sig)
 }
 
 // inheritIgnored ignores SIGQUIT when pushward was started with SIGINT
@@ -38,16 +69,25 @@ func inheritIgnored() {
 	}
 }
 
-// terminalSentInterrupt reports whether pushward, and with it the command,
-// is in the foreground process group of its terminal, the group Ctrl-C and
-// Ctrl-\ go to.
-func terminalSentInterrupt() bool {
-	for _, fd := range []int{0, 1, 2} {
-		if fg, err := unix.IoctlGetInt(fd, unix.TIOCGPGRP); err == nil {
-			return fg == syscall.Getpgrp()
-		}
+// controllingTerminal reports whether pushward has a controlling terminal,
+// whichever of its stdin, stdout and stderr are on it, and whether pushward is
+// in that terminal's foreground process group, the group Ctrl-C and Ctrl-\ go
+// to.
+func controllingTerminal() (tty, foreground bool) {
+	fd, err := unix.Open("/dev/tty", unix.O_RDONLY|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return false, false
 	}
-	return false
+	defer func() { _ = unix.Close(fd) }()
+	fg, err := unix.IoctlGetInt(fd, unix.TIOCGPGRP)
+	return true, err == nil && fg == syscall.Getpgrp()
+}
+
+// terminalSentInterrupt reports whether pushward, and with it the command,
+// is in the foreground process group of its terminal.
+func terminalSentInterrupt() bool {
+	_, fg := controllingTerminal()
+	return fg
 }
 
 // quietPipe keeps a write to a closed stdout from killing pushward with

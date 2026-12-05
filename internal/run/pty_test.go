@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -136,7 +137,7 @@ func TestTerminalCtrlC(t *testing.T) {
 
 // ctrlCInTerminal runs pushward run on script as the foreground job of a
 // terminal of its own, presses Ctrl-C there once the script is ready and
-// returns what runInTerminal wrote.
+// returns what runScript wrote.
 func ctrlCInTerminal(t *testing.T, self, script string) string {
 	t.Helper()
 	master, tty, err := pty.Open()
@@ -146,7 +147,7 @@ func ctrlCInTerminal(t *testing.T, self, script string) string {
 	defer master.Close()
 	result := filepath.Join(t.TempDir(), "result")
 	c := exec.Command(self) // #nosec G204 -- the test binary
-	c.Env = append(os.Environ(), terminalEnv+"="+script, resultEnv+"="+result)
+	c.Env = append(os.Environ(), scriptEnv+"="+script, resultEnv+"="+result)
 	c.Stdin, c.Stdout, c.Stderr = tty, tty, tty
 	// A session whose terminal is the pty: pushward and the command are its
 	// foreground job, which Ctrl-C goes to.
@@ -197,4 +198,45 @@ func ctrlCInTerminal(t *testing.T, self, script string) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+// Ctrl-C at the terminal reaches the command once also when none of
+// pushward's stdin, stdout and stderr is that terminal (pushward run ...
+// </dev/null >log 2>&1 at a prompt): the command stays in the terminal's
+// foreground job with pushward, which the terminal sends Ctrl-C to, and
+// pushward does not send a second one.
+func TestCtrlCWithOutputRedirected(t *testing.T) {
+	if signal.Ignored(syscall.SIGINT) {
+		t.Skip("started with SIGINT ignored, which the command inherits")
+	}
+	master, tty, err := pty.Open()
+	if err != nil {
+		t.Skipf("no pty here: %v", err)
+	}
+	defer master.Close()
+	// The terminal echoes ^C, and a session leader's exit waits for its
+	// terminal's output to be read.
+	go func() { _, _ = io.Copy(io.Discard, master) }()
+	const script = `n=0; trap 'n=$((n+1))' INT; echo $$
+while [ $n -eq 0 ]; do :; done
+sleep 0.5; echo "interrupts $n"; exit $n`
+	h := startScript(t, script, func(c *exec.Cmd) {
+		// A session whose terminal is the pty, held on a descriptor that
+		// is not stdin, stdout or stderr.
+		c.ExtraFiles = []*os.File{tty}
+		c.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 3}
+	})
+	_ = tty.Close()
+	if pg, err := syscall.Getpgid(h.pid); err != nil || pg != h.cmd.Process.Pid {
+		t.Errorf("the command is in process group %d (%v), not the terminal's foreground job %d", pg, err, h.cmd.Process.Pid)
+	}
+	if _, err := master.Write([]byte{3}); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.finish(t); got != "1|Stopped|0" {
+		t.Errorf("result %q, output %q", got, h.out)
+	}
+	if !strings.Contains(h.out.String(), "interrupts 1") {
+		t.Errorf("output %q", h.out)
+	}
 }

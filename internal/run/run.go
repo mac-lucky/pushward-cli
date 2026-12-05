@@ -63,8 +63,9 @@ const (
 	// exited and a stop signal comes: enough for a call under way to land.
 	stopGrace = time.Second
 	// stopRace is how long an exit waits for a stop signal still on its
-	// way: Ctrl-C or a SIGTERM to the whole process group reaches the command
-	// and pushward at once, and Go hands pushward the signal a moment later.
+	// way: on a terminal, Ctrl-C or a SIGTERM to the whole process group
+	// reaches the command and pushward at once, and Go hands pushward the
+	// signal a moment later.
 	stopRace = 100 * time.Millisecond
 )
 
@@ -84,6 +85,10 @@ type Runner struct {
 	// FromTerminal reports whether an interrupt came from the terminal,
 	// which sent it to the command as well; nil asks the terminal.
 	FromTerminal func() bool
+	// OwnGroup reports whether the command runs in a process group of its
+	// own, which stop signals are passed on to whole; nil does so when
+	// pushward has no controlling terminal.
+	OwnGroup func() bool
 
 	warnOnce sync.Once
 }
@@ -198,6 +203,14 @@ func (r *Runner) Run(ctx context.Context, argv []string) int {
 
 	cmd := exec.Command(argv[0], argv[1:]...) // #nosec G204 -- running the user's command is the point
 	cmd.Stdin = r.Stdin
+	inGroup := ownGroup
+	if r.OwnGroup != nil {
+		inGroup = r.OwnGroup
+	}
+	group := inGroup()
+	if group {
+		defer isolate(cmd)()
+	}
 	// Only a stdin that is not a file is copied by a goroutine, which may
 	// block on a read past the command's exit.
 	cmd.WaitDelay = time.Second
@@ -316,11 +329,11 @@ wait:
 		select {
 		case sig := <-sigs:
 			stopped = true
-			forward(cmd.Process, sig, fromTerminal)
+			forward(cmd.Process, group, sig, fromTerminal)
 		case <-done:
 			done = nil
 			stopped = true
-			_ = cmd.Process.Signal(terminate)
+			send(cmd.Process, group, terminate)
 		case <-waited:
 			break wait
 		}

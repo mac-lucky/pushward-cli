@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -20,11 +21,11 @@ import (
 const (
 	helperEnv    = "PUSHWARD_RUN_TEST_HELPER"
 	helperScript = `kill -HUP $$; kill -INT $$; kill -QUIT $$; echo survived`
-	// terminalEnv makes the test binary run pushward run on the script it
+	// scriptEnv makes the test binary run pushward run on the script it
 	// holds, with a fake PushWard, and write how the card ended to the file
 	// named by resultEnv.
-	terminalEnv = "PUSHWARD_RUN_TEST_TERMINAL"
-	resultEnv   = "PUSHWARD_RUN_TEST_RESULT"
+	scriptEnv = "PUSHWARD_RUN_TEST_SCRIPT"
+	resultEnv = "PUSHWARD_RUN_TEST_RESULT"
 )
 
 func TestMain(m *testing.M) {
@@ -32,15 +33,16 @@ func TestMain(m *testing.M) {
 		r := &Runner{Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr}
 		os.Exit(r.Run(context.Background(), []string{"sh", "-c", helperScript}))
 	}
-	if script := os.Getenv(terminalEnv); script != "" {
-		os.Exit(runInTerminal(script, os.Getenv(resultEnv)))
+	if script := os.Getenv(scriptEnv); script != "" {
+		os.Exit(runScript(script, os.Getenv(resultEnv)))
 	}
 	os.Exit(m.Run())
 }
 
-// runInTerminal runs pushward run on script as a terminal's foreground job
-// and writes "exit|card state|notifications" to result.
-func runInTerminal(script, result string) int {
+// runScript runs pushward run on script, as the process the test started it
+// as (a terminal's foreground job, a CI job), and writes "exit|card
+// state|notifications" to result.
+func runScript(script, result string) int {
 	f := &fakeAPI{}
 	r := &Runner{Call: f.call, Opts: Options{Slug: "s"}, Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr}
 	code := r.Run(context.Background(), []string{"sh", "-c", script})
@@ -163,6 +165,94 @@ func TestStopJustAfterExit(t *testing.T) {
 			t.Errorf("%s: a stop sent a notification", name)
 		}
 	}
+}
+
+// With no terminal (CI, cron, a service), a SIGTERM to the whole process
+// group pushward runs in, the way GitLab Runner cancels a job, reaches the
+// command once and the processes it started too: the command runs in a group
+// of its own, which pushward passes the signal on to. A command that shared
+// pushward's group got it twice, and terraform exits at once on a second one
+// instead of stopping cleanly.
+func TestGroupStopReachesCommandOnce(t *testing.T) {
+	const script = `n=0; trap 'n=$((n+1))' TERM
+(trap 'echo started-stopped; exit 0' TERM; while :; do sleep 0.05; done) &
+echo $$
+while [ $n -eq 0 ]; do :; done
+sleep 0.5; wait; echo "terms $n"; exit $n`
+	h := startScript(t, script, func(c *exec.Cmd) {
+		// A session of its own with no terminal, leading its process
+		// group, as the shell of a CI job.
+		c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	})
+	if pg, err := syscall.Getpgid(h.pid); err != nil || pg == h.cmd.Process.Pid {
+		t.Errorf("the command is in pushward's process group %d (%v)", pg, err)
+	}
+	if err := syscall.Kill(-h.cmd.Process.Pid, syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.finish(t); got != "1|Stopped|0" {
+		t.Errorf("result %q, output %q", got, h.out)
+	}
+	for _, want := range []string{"started-stopped", "terms 1"} {
+		if !strings.Contains(h.out.String(), want) {
+			t.Errorf("output %q, missing %q", h.out, want)
+		}
+	}
+}
+
+// scriptRun is the test binary running pushward run on a script.
+type scriptRun struct {
+	cmd *exec.Cmd
+	// pid is the command's, which the script prints on its first line.
+	pid    int
+	out    *syncBuffer
+	result string
+	waited chan error
+}
+
+// startScript starts the test binary as pushward run on script, set up by
+// setup, and returns once the script has printed its pid.
+func startScript(t *testing.T, script string, setup func(*exec.Cmd)) *scriptRun {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrote := make(chan string, 64)
+	h := &scriptRun{out: &syncBuffer{wrote: wrote}, result: filepath.Join(t.TempDir(), "result"), waited: make(chan error, 1)}
+	h.cmd = exec.Command(self) // #nosec G204 -- the test binary
+	h.cmd.Env = append(os.Environ(), scriptEnv+"="+script, resultEnv+"="+h.result)
+	h.cmd.Stdout = h.out
+	setup(h.cmd)
+	if err := h.cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go func() { h.waited <- h.cmd.Wait() }()
+	t.Cleanup(func() { _ = h.cmd.Process.Kill() })
+	h.pid = readPID(t, wrote)
+	// Later output goes to the buffer alone.
+	h.out.mu.Lock()
+	h.out.wrote = nil
+	h.out.mu.Unlock()
+	return h
+}
+
+// finish waits for the run to end and returns what runScript wrote.
+func (h *scriptRun) finish(t *testing.T) string {
+	t.Helper()
+	select {
+	case err := <-h.waited:
+		if err != nil {
+			t.Fatalf("helper: %v, output %q", err, h.out)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatalf("still running, output %q", h.out)
+	}
+	b, err := os.ReadFile(h.result) // #nosec G304 -- a file in the test's own temp dir
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }
 
 // readPID returns the number the command printed on its first line.

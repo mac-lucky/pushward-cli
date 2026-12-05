@@ -629,24 +629,32 @@ func waitFor(t *testing.T, wrote <-chan string, want string) {
 
 func TestSignals(t *testing.T) {
 	needShell(t)
-	for name, tc := range map[string]struct {
+	type signalCase struct {
 		sig          syscall.Signal
 		fromTerminal bool
-		want         int
-	}{
-		"SIGTERM":            {syscall.SIGTERM, false, 128 + int(syscall.SIGTERM)},
-		"SIGHUP":             {syscall.SIGHUP, false, 128 + int(syscall.SIGHUP)},
-		"SIGINT":             {syscall.SIGINT, false, 128 + int(syscall.SIGINT)},
-		"SIGQUIT":            {syscall.SIGQUIT, false, 128 + int(syscall.SIGQUIT)},
-		"Ctrl-C at terminal": {syscall.SIGINT, true, 128 + int(syscall.SIGTERM)},
-		`Ctrl-\ at terminal`: {syscall.SIGQUIT, true, 128 + int(syscall.SIGTERM)},
-	} {
+		// ownGroup runs the command in a process group of its own, as with
+		// no terminal.
+		ownGroup bool
+		want     int
+	}
+	cases := map[string]signalCase{
+		"Ctrl-C at terminal": {syscall.SIGINT, true, false, 128 + int(syscall.SIGTERM)},
+		`Ctrl-\ at terminal`: {syscall.SIGQUIT, true, false, 128 + int(syscall.SIGTERM)},
+	}
+	for _, own := range []bool{false, true} {
+		where := map[bool]string{false: "", true: " in its own group"}[own]
+		cases["SIGTERM"+where] = signalCase{syscall.SIGTERM, false, own, 128 + int(syscall.SIGTERM)}
+		cases["SIGHUP"+where] = signalCase{syscall.SIGHUP, false, own, 128 + int(syscall.SIGHUP)}
+		cases["SIGINT"+where] = signalCase{syscall.SIGINT, false, own, 128 + int(syscall.SIGINT)}
+		cases["SIGQUIT"+where] = signalCase{syscall.SIGQUIT, false, own, 128 + int(syscall.SIGQUIT)}
+	}
+	for name, tc := range cases {
 		f := &fakeAPI{}
 		sigs := make(chan os.Signal, 2)
 		wrote := make(chan string, 64)
 		out := &syncBuffer{wrote: wrote}
 		r := &Runner{Call: f.call, Opts: Options{Slug: "s"}, Stdin: strings.NewReader(""), Stdout: out, Stderr: &syncBuffer{},
-			Signals: sigs, FromTerminal: func() bool { return tc.fromTerminal }}
+			Signals: sigs, FromTerminal: func() bool { return tc.fromTerminal }, OwnGroup: func() bool { return tc.ownGroup }}
 		done := make(chan int, 1)
 		go func() { done <- r.Run(context.Background(), []string{"sh", "-c", "echo ready; exec sleep 30"}) }()
 		waitFor(t, wrote, "ready")
