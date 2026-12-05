@@ -49,6 +49,8 @@ type Pane struct {
 	onRead   func(n int, p *Pane)
 	// VerifyErr is what Verify returns.
 	VerifyErr error
+	// OnVerify, when set, runs inside Verify before it returns.
+	OnVerify func()
 	// ReadErr, when set, fails every read.
 	ReadErr error
 }
@@ -66,7 +68,12 @@ func Default() *Pane {
 
 func (p *Pane) String() string { return "test pane" }
 
-func (p *Pane) Verify(context.Context) error { return p.VerifyErr }
+func (p *Pane) Verify(context.Context) error {
+	if p.OnVerify != nil {
+		p.OnVerify()
+	}
+	return p.VerifyErr
+}
 
 // Drop makes the pane ignore the next n keys, as Claude Code drops a key
 // that comes while it draws.

@@ -402,6 +402,31 @@ func assertPlanNotice(t *testing.T, f *fakeAPI) {
 	}
 }
 
+// The dialog file is in place before the pane is checked, which can take
+// seconds: the permission_prompt Claude Code sends 6 seconds into the dialog
+// must find it, or it pushes a notice of its own beside the plan's.
+func TestPlanReviewDialogFileBeforeVerify(t *testing.T) {
+	p := panetest.Default()
+	p.VerifyErr = errors.New("another foreground")
+	dialogs := filepath.Join(t.TempDir(), "agent-dialogs")
+	files := -1
+	p.OnVerify = func() {
+		entries, _ := os.ReadDir(dialogs)
+		files = len(entries)
+	}
+	f := newFakeAPI()
+	r := planRunner(f, away(), p)
+	r.Dialogs = dialogs
+	planHook(t, r, nil)
+	if files != 1 {
+		t.Errorf("%d dialog files while the pane was checked, want 1", files)
+	}
+	assertPlanNotice(t, f)
+	if entries, _ := os.ReadDir(dialogs); len(entries) != 1 {
+		t.Errorf("%d dialog files after the notice, want 1 left for permission_prompt", len(entries))
+	}
+}
+
 // At the desk, with --pane off or notices off, in no pane or one that does
 // not run this agent, and in a session nobody attends, the plan takes the
 // path it took before: the same requests, nothing read off the pane.

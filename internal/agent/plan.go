@@ -47,9 +47,10 @@ func (in Input) plan() pane.Plan {
 // planReview takes a plan review to the phone through the pane the agent
 // runs in, and reports whether it did. It does nothing, and the plan gets
 // the notice as before, unless the pane is on (--pane auto), notices are
-// not off, a person could answer in the terminal, the pane is found and is
-// this agent's own, and the user is away. Past that point it ends with the
-// same notice whenever the answer cannot go into the dialog, once.
+// not off, a person could answer in the terminal, the pane is found and the
+// user is away. Past that point it ends with the same notice whenever the
+// answer cannot go into the dialog, once: a pane that does not run this
+// agent in its foreground included.
 func (r *Runner) planReview(ctx context.Context, in Input) bool {
 	if r.Opts.Pane == "off" || r.Opts.Notices == "off" || r.Pane == nil || !r.attended(Claude) {
 		return false
@@ -62,15 +63,17 @@ func (r *Runner) planReview(ctx context.Context, in Input) bool {
 	if r.atDesk(ctx) {
 		return false
 	}
+	start := time.Now()
+	// Before the pane is checked or anything is sent, as for a permission
+	// prompt: Verify can take seconds, and the permission_prompt Claude Code
+	// sends 6 seconds into the dialog must find the file; this hook sends the
+	// notice itself if the plan is left in the terminal.
+	dialog := r.addDialog(in)
 	if err := p.Verify(ctx); err != nil {
 		r.logf("%s: plan: %s does not run this agent in its foreground, leaving the plan to the terminal", slug, p)
-		return false
+		r.leftNotice(ctx, in, dialog, "", planWaiting)
+		return true
 	}
-	start := time.Now()
-	// Before anything is sent, as for a permission prompt: the
-	// permission_prompt Claude Code sends for the dialog finds it, and this
-	// hook sends the notice itself if the plan is left in the terminal.
-	dialog := r.addDialog(in)
 	plan := in.plan()
 	asked, seen, err := pane.WaitPlan(ctx, p, plan, planDrawn)
 	if err != nil {
