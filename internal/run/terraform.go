@@ -1,0 +1,239 @@
+package run
+
+import (
+	"encoding/json"
+	"strings"
+)
+
+// parser reads the machine-readable output of a tool on its stdout.
+type parser interface {
+	// candidate reports whether a line starting with b can be one of the
+	// format's lines. Any other line goes through as it comes, so a prompt
+	// without a newline still shows.
+	candidate(b byte) bool
+	// line reads one line without its line ending and returns the text to
+	// print in its place (empty to print nothing), or false for a line that
+	// is not in the format.
+	line(b []byte) ([]byte, bool)
+	// progress is what the card shows, nil until a line was in the format.
+	progress() *progress
+}
+
+// progress is what a parser read from the stream.
+type progress struct {
+	// line is what is happening now.
+	line string
+	// done out of total; a bar when total is above 0.
+	done, total int
+	unit        string
+	// failures name what failed, most telling first: the resources or
+	// builds, then the errors.
+	failures []string
+}
+
+const (
+	// maxNames bounds the resources, builds and errors a parser keeps.
+	maxNames = 20
+	// maxNameLen bounds one of them.
+	maxNameLen = 512
+)
+
+// addName appends s to names unless it is there already or names is full.
+func addName(names []string, s string) []string {
+	s = strings.TrimSpace(s)
+	if len(s) > maxNameLen {
+		s = s[:maxNameLen]
+	}
+	for _, n := range names {
+		if n == s {
+			return names
+		}
+	}
+	if s == "" || len(names) >= maxNames {
+		return names
+	}
+	return append(names, s)
+}
+
+// terraform reads the machine-readable UI that terraform and tofu print with
+// -json: one JSON object per line, each with its human text in @message.
+type terraform struct {
+	seen bool
+	// planned counts the planned changes, the total when the plan's summary
+	// is missing; summary is the total the summary gave, -1 before it.
+	planned, summary int
+	done             int
+	// running holds the message of each resource being applied, by
+	// address, and order the addresses in the order they last spoke.
+	running map[string]string
+	order   []string
+	last    string
+	errored []string
+	errors  []string
+}
+
+func newTerraform() *terraform {
+	return &terraform{summary: -1, running: map[string]string{}}
+}
+
+type tfEvent struct {
+	Message *string `json:"@message"`
+	Type    string  `json:"type"`
+	Changes *struct {
+		Add       int    `json:"add"`
+		Change    int    `json:"change"`
+		Remove    int    `json:"remove"`
+		Operation string `json:"operation"`
+	} `json:"changes"`
+	Change *struct {
+		Action string `json:"action"`
+	} `json:"change"`
+	Hook *struct {
+		Resource struct {
+			Addr string `json:"addr"`
+		} `json:"resource"`
+	} `json:"hook"`
+	Diagnostic *struct {
+		Severity string `json:"severity"`
+		Summary  string `json:"summary"`
+		Detail   string `json:"detail"`
+		Address  string `json:"address"`
+	} `json:"diagnostic"`
+}
+
+func (t *terraform) candidate(b byte) bool { return b == '{' }
+
+func (t *terraform) line(b []byte) ([]byte, bool) {
+	var ev tfEvent
+	if json.Unmarshal(b, &ev) != nil || ev.Type == "" || ev.Message == nil {
+		return nil, false
+	}
+	t.seen = true
+	msg := *ev.Message
+	t.last = msg
+	addr := ""
+	if ev.Hook != nil {
+		addr = ev.Hook.Resource.Addr
+	}
+	switch ev.Type {
+	case "planned_change":
+		if ev.Change != nil {
+			switch ev.Change.Action {
+			case "create", "update", "delete":
+				t.planned++
+			case "replace":
+				// Applied as a delete and a create.
+				t.planned += 2
+			}
+		}
+	case "change_summary":
+		if c := ev.Changes; c != nil && c.Operation == "plan" {
+			t.summary = c.Add + c.Change + c.Remove
+		}
+	case "apply_start", "apply_progress",
+		"provision_start", "provision_progress", "provision_complete", "provision_errored":
+		t.speak(addr, msg)
+	case "apply_complete":
+		t.done++
+		t.quiet(addr)
+	case "apply_errored":
+		t.errored = addName(t.errored, addr)
+		t.quiet(addr)
+	case "diagnostic":
+		if d := ev.Diagnostic; d != nil && d.Severity == "error" {
+			s := d.Summary
+			if d.Address != "" {
+				s = d.Address + ": " + s
+			}
+			if first, _, _ := strings.Cut(strings.TrimSpace(d.Detail), "\n"); first != "" {
+				s += ": " + first
+			}
+			t.errors = addName(t.errors, s)
+		}
+	}
+	out := []byte(msg + "\n")
+	if d := ev.Diagnostic; d != nil {
+		if detail := strings.TrimSpace(d.Detail); detail != "" {
+			out = append(out, detail+"\n"...)
+		}
+	}
+	return out, true
+}
+
+// speak records what a resource being applied said last.
+func (t *terraform) speak(addr, msg string) {
+	if addr == "" {
+		return
+	}
+	if _, ok := t.running[addr]; !ok && len(t.running) >= maxNames*10 {
+		return
+	}
+	t.running[addr] = msg
+	t.order = append(removeAddr(t.order, addr), addr)
+}
+
+func (t *terraform) quiet(addr string) {
+	delete(t.running, addr)
+	t.order = removeAddr(t.order, addr)
+}
+
+func removeAddr(order []string, addr string) []string {
+	for i, a := range order {
+		if a == addr {
+			return append(order[:i], order[i+1:]...)
+		}
+	}
+	return order
+}
+
+func (t *terraform) progress() *progress {
+	if !t.seen {
+		return nil
+	}
+	p := &progress{line: t.last, unit: "resources"}
+	// While resources are being applied, the card names the one that spoke
+	// last, not a resource that just finished next to it.
+	if n := len(t.order); n > 0 {
+		p.line = t.running[t.order[n-1]]
+	}
+	p.total = t.summary
+	if p.total < 0 {
+		p.total = t.planned
+	}
+	p.done = min(t.done, p.total)
+	if len(t.errored) > 0 {
+		p.failures = append(p.failures, "Errored: "+strings.Join(t.errored, ", "))
+	}
+	p.failures = append(p.failures, t.errors...)
+	return p
+}
+
+// tfJSON reports whether args turn on terraform's machine-readable UI.
+func tfJSON(args []string) bool {
+	for _, a := range args {
+		if a == "-json" || a == "--json" {
+			return true
+		}
+	}
+	return false
+}
+
+// trimPrefixes drops the first of prefixes that s starts with.
+func trimPrefixes(s string, prefixes ...string) string {
+	for _, p := range prefixes {
+		if t, ok := strings.CutPrefix(s, p); ok {
+			return t
+		}
+	}
+	return s
+}
+
+// firstLine is the first non-blank line of s.
+func firstLine(s string) string {
+	for l := range strings.SplitSeq(s, "\n") {
+		if t := strings.TrimSpace(l); t != "" {
+			return t
+		}
+	}
+	return ""
+}

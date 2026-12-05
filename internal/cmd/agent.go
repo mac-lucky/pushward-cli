@@ -21,6 +21,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/mac-lucky/pushward-cli/internal/agent"
+	"github.com/mac-lucky/pushward-cli/internal/api"
 	"github.com/mac-lucky/pushward-cli/internal/config"
 	"github.com/mac-lucky/pushward-cli/internal/pane"
 )
@@ -187,14 +188,13 @@ func (a *App) runHook(cmd *cobra.Command, ag agent.Agent, f *agentFlags) {
 	}
 }
 
-// agentRunner backs the agent with the CLI's client. It calls the client
-// itself rather than through call, which records each response for the
-// Action: the card and the notification are read at the same time.
-func (a *App) agentRunner(opts agent.Options, logger *log.Logger) *agent.Runner {
-	c, keyErr := a.keyed()
-	if keyErr != nil {
-		logger.Printf("%v", keyErr)
-	}
+// directCall sends operations with c itself rather than through call, which
+// records each response for the Action: the agent reads its card and its
+// notification at the same time, and pushward run updates its card while the
+// command runs. A notification is sealed with the encryption key when one is
+// set, as notify does, and a sealed send the server refuses is not sent again
+// readable.
+func (a *App) directCall(c *api.Client) func(ctx context.Context, op string, params map[string]string, query url.Values, body map[string]any) ([]byte, error) {
 	send := func(ctx context.Context, op string, params map[string]string, query url.Values, body map[string]any) ([]byte, error) {
 		var data []byte
 		if body != nil {
@@ -209,20 +209,30 @@ func (a *App) agentRunner(opts agent.Options, logger *log.Logger) *agent.Runner 
 		}
 		return resp.Body, nil
 	}
-	call := func(ctx context.Context, op string, params map[string]string, query url.Values, body map[string]any) ([]byte, error) {
-		if keyErr != nil {
-			return nil, agent.ErrNoKey
-		}
+	return func(ctx context.Context, op string, params map[string]string, query url.Values, body map[string]any) ([]byte, error) {
 		if op != "createNotification" {
 			return send(ctx, op, params, query, body)
 		}
-		// Sealed with the encryption key when one is set, as notify does. A
-		// sealed send the server refuses is not sent again readable.
 		sealed := maps.Clone(body)
 		if _, err := a.encryptBody(sealed, false); err != nil {
 			return nil, err
 		}
 		return send(ctx, op, params, query, sealed)
+	}
+}
+
+// agentRunner backs the agent with the CLI's client, through directCall.
+func (a *App) agentRunner(opts agent.Options, logger *log.Logger) *agent.Runner {
+	c, keyErr := a.keyed()
+	if keyErr != nil {
+		logger.Printf("%v", keyErr)
+	}
+	direct := a.directCall(c)
+	call := func(ctx context.Context, op string, params map[string]string, query url.Values, body map[string]any) ([]byte, error) {
+		if keyErr != nil {
+			return nil, agent.ErrNoKey
+		}
+		return direct(ctx, op, params, query, body)
 	}
 	panes := pane.System{Getenv: a.Getenv}
 	r := &agent.Runner{Call: call, Idle: agent.SystemIdle(), HoldIdle: agent.SystemHoldIdle(), Log: logger, Opts: opts, Pane: func() pane.Pane {

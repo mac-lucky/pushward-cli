@@ -1,0 +1,15 @@
+1796433988,,ui,say,==> image.null.base: Running local shell script: /tmp/pk/packer-shell2233532989
+1796433988,,ui,say,==> image.null.base: installing packages
+1796433989,,ui,say,==> image.null.base: packages installed
+1796433989,,ui,say,==> image.null.base: Running local shell script: /tmp/pk/packer-shell116122264
+1796433990,,ui,say,==> image.null.base: hardening%!(PACKER_COMMA) step 2
+1796433990,,ui,say,Build 'image.null.base' finished after 1 second 299 milliseconds.
+1796433990,,ui,say,\n==> Wait completed after 1 second 299 milliseconds
+1796433990,,ui,say,\n==> Builds finished. The artifacts of successful builds are:
+1796433990,image.null.base,artifact-count,1
+1796433990,image.null.base,artifact,0,builder-id,fnoeding.null
+1796433990,image.null.base,artifact,0,id,Null
+1796433990,image.null.base,artifact,0,string,Did not export anything. This is the null builder
+1796433990,image.null.base,artifact,0,files-count,0
+1796433990,image.null.base,artifact,0,end
+1796433990,,ui,say,--> image.null.base: Did not export anything. This is the null builder

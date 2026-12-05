@@ -1,0 +1,104 @@
+package cmd
+
+import (
+	"github.com/spf13/cobra"
+
+	"github.com/mac-lucky/pushward-cli/internal/cardtext"
+	"github.com/mac-lucky/pushward-cli/internal/run"
+)
+
+func newRunCmd(a *App) *cobra.Command {
+	var o run.Options
+	c := &cobra.Command{
+		Use:   "run [flags] -- <command> [<arg>...]",
+		Short: "Run a command and show it as a Live Activity until it exits",
+		Long: `Run a command and show it as a Live Activity until it exits: the time it
+has been running, the last line of its output, and how it ended. The
+command starts at once with your stdin, stdout and stderr, and pushward
+exits with its exit code (128 plus the signal for one that died of a
+signal). Ctrl-C, SIGTERM and SIGHUP reach the command, and pushward waits
+for it to exit. On a terminal (macOS and Linux) the command writes to a
+terminal of its own, so colours, progress bars and prompts work as before;
+in a pipe, from cron and on Windows its output goes through unchanged.
+
+  pushward run -- vagrant up
+  pushward run --name "Nightly backup" -- ./backup.sh /mnt/data
+  pushward run -- terraform apply -auto-approve -json
+
+The card ends green on exit 0 and red otherwise, and a failure also sends a
+notification with the exit code and the last lines of output (--notify
+always sends one either way, never sends none). A run you stop with Ctrl-C,
+SIGTERM or SIGHUP ends grey, with no notification.
+
+terraform and tofu with -json, and packer with -machine-readable, are read
+as they run: the card shows a bar of the resources applied out of the
+plan's total and the resource being applied, and the notification names the
+resources or the build that failed. Their output is printed as the text
+each line carries, so the terminal still reads; --raw prints the JSON or
+CSV unchanged, for jq. Packer gives no count of the steps ahead, so its card
+has no bar. --progress off reads nothing, --progress terraform or packer
+reads a command auto does not recognise.
+
+What leaves this machine: the card's name and the last line of output, with
+values that look like keys or passwords masked first, which catches the
+obvious ones, not all. Live Activities are not end-to-end encrypted; the
+notification is when an encryption key is set. --no-output keeps the
+output off the card and out of the notification.
+
+Every update counts against your Live Activity quota: a run is a create,
+the start, at most one update per --every while what the card shows
+changes, and the end. The card is deleted 15 minutes after it ends. When
+no key is set, or PushWard is slow, down or refuses the key, the command
+runs all the same and pushward prints one warning.
+
+Flags go before the command; -- ends them.`,
+		Args: checkArgs,
+		RunE: func(cmd *cobra.Command, argv []string) error {
+			if err := checkRunOptions(&o); err != nil {
+				return err
+			}
+			r := &run.Runner{Opts: o, Stdin: a.Stdin, Stdout: a.Stdout, Stderr: a.Stderr}
+			if c, err := a.keyed(); err != nil {
+				r.NoCard = err
+			} else {
+				r.Call = a.directCall(c)
+			}
+			if code := r.Run(cmd.Context(), argv); code != 0 {
+				return &exitStatus{code}
+			}
+			return nil
+		},
+	}
+	// Everything from the command on is its own: pushward run make -j8 needs
+	// no --.
+	c.Flags().SetInterspersed(false)
+	c.Flags().StringVar(&o.Name, "name", "", `card name (default: the command, like "terraform apply")`)
+	c.Flags().StringVar(&o.Slug, "slug", "", "activity slug, to reuse one card across runs (default: a new one each run)")
+	c.Flags().BoolVar(&o.NoOutput, "no-output", false, "keep the output off the card and out of the notification: name, time and result only")
+	c.Flags().StringVar(&o.Notify, "notify", "failure", "send a notification on failure, always or never")
+	c.Flags().DurationVar(&o.Every, "every", run.DefaultEvery, "least time between two updates of the card, at least 5s")
+	c.Flags().StringVar(&o.Progress, "progress", "auto", "read progress from: auto, off, terraform or packer")
+	c.Flags().BoolVar(&o.Raw, "raw", false, "print terraform's JSON or packer's CSV unchanged instead of its text")
+	return c
+}
+
+func checkRunOptions(o *run.Options) error {
+	switch o.Notify {
+	case "failure", "always", "never":
+	default:
+		return usagef("--notify: want failure, always or never, got %q", o.Notify)
+	}
+	switch o.Progress {
+	case "auto", "off", "terraform", "packer":
+	default:
+		return usagef("--progress: want auto, off, terraform or packer, got %q", o.Progress)
+	}
+	if o.Every < run.MinEvery {
+		return usagef("--every must be at least %s: every update counts against the Live Activity quota", run.MinEvery)
+	}
+	if o.Slug != "" && !slugPattern.MatchString(o.Slug) {
+		return usagef("invalid slug %q: use 1-128 letters, digits, - or _, starting with a letter or digit", o.Slug)
+	}
+	o.Name = cardtext.Cut(o.Name, 256)
+	return nil
+}

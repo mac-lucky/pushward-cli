@@ -1,0 +1,372 @@
+package run
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/mac-lucky/pushward-cli/internal/api"
+	"github.com/mac-lucky/pushward-cli/internal/cardtext"
+)
+
+const (
+	// endedTTL deletes a run's card 15 minutes after it ends. Until then the
+	// ended card stays on the Lock Screen (the server takes that window from
+	// ended_ttl when dismissal_ttl is unset), and a card per run does not
+	// pile up in the account.
+	endedTTL = 15 * 60
+	// maxState is the most the server takes in a card's state or subtitle.
+	maxState = 256
+	// noticeLine and noticeBody bound a notification's lines and its body.
+	noticeLine = 200
+	noticeBody = 1000
+	threadID   = "pushward-run"
+)
+
+// card drives the run's Live Activity and its notification.
+type card struct {
+	call Caller
+	opts Options
+	log  *outputLog
+	warn func(what string, err error)
+	// own is true for a slug made for this run, which nobody else uses.
+	own bool
+	// started is when the command started.
+	started time.Time
+
+	mu sync.Mutex
+	up bool
+	// stuck stops the updates after a refusal that would come again; dead
+	// stops every call (the key was refused).
+	stuck, dead bool
+	last        map[string]any
+	lastSent    time.Time
+}
+
+// shown is text from the command as the card or a notification carries it:
+// credentials masked, one line, cut to n runes.
+func shown(s string, n int) string {
+	return cardtext.Cut(cardtext.OneLine(cardtext.Mask(s)), n)
+}
+
+// view is what the card shows of the output: the latest line, the last few
+// finished ones and what a progress parser read. Empty with --no-output.
+type view struct {
+	line   string
+	recent []string
+	p      *progress
+}
+
+func (c *card) view() view {
+	if c.opts.NoOutput {
+		return view{}
+	}
+	line, recent, p := c.log.snapshot()
+	if p != nil {
+		line = p.line
+	}
+	return view{line: shown(line, maxState), recent: recent, p: p}
+}
+
+func (v view) bar() bool { return v.p != nil && v.p.total > 0 }
+
+func (v view) count(done int) string {
+	return fmt.Sprintf("%d of %d %s", done, v.p.total, v.p.unit)
+}
+
+// running is the card's content while the command runs. A plain run is a
+// timer counting up: the device draws the elapsed time from the start the
+// server stamps, so no update is spent on it. Once a parser knows how many
+// resources a run has, the card turns generic, the template with a bar; it
+// has no clock.
+func (c *card) running() map[string]any {
+	v := c.view()
+	state := v.line
+	if state == "" {
+		state = "Running"
+	}
+	if v.bar() {
+		return map[string]any{
+			"template": "generic",
+			"progress": min(float64(v.p.done)/float64(v.p.total), 1),
+			"state":    state,
+			"subtitle": v.count(v.p.done),
+			"icon":     "terminal",
+			// The timer's start, which a generic card does not show.
+			"start_date": nil,
+		}
+	}
+	return map[string]any{
+		"template":   "countdown",
+		"direction":  "up",
+		"state":      state,
+		"icon":       "terminal",
+		"show_ruler": false,
+	}
+}
+
+func (c *card) params() map[string]string { return map[string]string{"slug": c.opts.Slug} }
+
+// send runs one call with the per-call budget.
+func (c *card) send(ctx context.Context, op string, params map[string]string, body map[string]any) error {
+	ctx, cancel := context.WithTimeout(ctx, c.opts.CallTimeout)
+	defer cancel()
+	_, err := c.call(ctx, op, params, nil, body)
+	return err
+}
+
+// run starts the card, keeps it up to date until the command exits, then
+// ends it and sends the notification.
+func (c *card) run(ctx context.Context, exited <-chan outcome) {
+	c.up = c.begin(ctx)
+	var timer *time.Timer
+	var tick <-chan time.Time
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
+	for {
+		select {
+		case o := <-exited:
+			c.finish(ctx, o)
+			return
+		case <-c.log.changed:
+			if !c.up || c.stuck || tick != nil {
+				continue
+			}
+			// At most one update per interval, with what the card shows
+			// when it goes out, never one per line.
+			if wait := c.opts.Every - time.Since(c.lastSent); wait > 0 {
+				timer = time.NewTimer(wait)
+				tick = timer.C
+				continue
+			}
+			c.update(ctx)
+		case <-tick:
+			tick = nil
+			c.update(ctx)
+		}
+	}
+}
+
+// begin creates the card and shows it.
+func (c *card) begin(ctx context.Context) bool {
+	create := map[string]any{"slug": c.opts.Slug, "name": c.opts.Name, "ended_ttl": endedTTL}
+	if err := c.send(ctx, "createActivity", nil, create); err != nil {
+		c.refused("no Live Activity for this run", err)
+		return false
+	}
+	content := c.running()
+	// The clock counts from the command's start, also on a reused slug whose
+	// card is still up from an earlier run. The server refuses a start more
+	// than 5 minutes ahead of its own clock; the card then counts from the
+	// server's now.
+	first := maps.Clone(content)
+	if first["template"] == "countdown" {
+		first["start_date"] = c.started.Unix()
+	}
+	err := c.send(ctx, "updateActivity", c.params(), map[string]any{"state": "ongoing", "content": first})
+	if isStatus(err, http.StatusUnprocessableEntity) && first["start_date"] != nil {
+		err = c.send(ctx, "updateActivity", c.params(), map[string]any{"state": "ongoing", "content": content})
+	}
+	if err != nil {
+		c.refused("no Live Activity for this run", err)
+		if c.own {
+			// A created card stays on the account until it is deleted.
+			_ = c.send(ctx, "deleteActivity", c.params(), nil)
+		}
+		return false
+	}
+	c.last, c.lastSent = content, time.Now()
+	return true
+}
+
+func (c *card) update(ctx context.Context) {
+	content := c.running()
+	if sameJSON(content, c.last) {
+		return
+	}
+	c.lastSent = time.Now()
+	if err := c.send(ctx, "updateActivity", c.params(), map[string]any{"content": content}); err != nil {
+		c.refused("the Live Activity stopped updating", err)
+		if isStatus(err, http.StatusNotFound) {
+			c.up = false
+		}
+		c.stuck = !transient(err)
+		return
+	}
+	c.last = content
+}
+
+// finish ends the card and sends the notification, side by side.
+func (c *card) finish(ctx context.Context, o outcome) {
+	v := c.view()
+	var wg sync.WaitGroup
+	if c.up && !c.dead {
+		wg.Go(func() {
+			if err := c.send(ctx, "updateActivity", c.params(), map[string]any{"state": "ended", "content": c.final(o, v)}); err != nil {
+				c.refused("the Live Activity did not end", err)
+			}
+		})
+	}
+	if c.wantsNotice(o) && !c.dead {
+		wg.Go(func() {
+			if err := c.send(ctx, "createNotification", nil, c.notice(o, v)); err != nil {
+				c.refused("the notification did not go out", err)
+			}
+		})
+	}
+	wg.Wait()
+}
+
+// final is the card's last content: the outcome in its state, icon and
+// colour, and in the subtitle what failed or the last line.
+func (c *card) final(o outcome, v view) map[string]any {
+	text, icon, color := o.style()
+	content := map[string]any{"state": text, "icon": icon, "accent_color": color}
+	sub := ""
+	if !o.success() && v.p != nil && len(v.p.failures) > 0 {
+		sub = v.p.failures[0]
+	}
+	if v.bar() {
+		done := v.p.done
+		if o.success() {
+			done = v.p.total
+		}
+		content["template"] = "generic"
+		content["progress"] = min(float64(done)/float64(v.p.total), 1)
+		content["start_date"] = nil
+		if sub == "" {
+			sub = v.count(done)
+		}
+	} else {
+		content["template"] = "countdown"
+		if sub == "" {
+			sub = v.line
+		}
+	}
+	if sub = shown(sub, maxState); sub != "" {
+		content["subtitle"] = sub
+	}
+	return content
+}
+
+func (c *card) wantsNotice(o outcome) bool {
+	switch c.opts.Notify {
+	case "always":
+		return true
+	case "never":
+		return false
+	}
+	return o.failed()
+}
+
+// notice is the notification for the outcome: the command and how it ended
+// in the title, what failed and the last lines of output in the body.
+func (c *card) notice(o outcome, v view) map[string]any {
+	text, _, _ := o.style()
+	var lines []string
+	add := func(s string) {
+		if s = shown(s, noticeLine); s != "" && !contains(lines, s) {
+			lines = append(lines, s)
+		}
+	}
+	if !o.success() && v.p != nil {
+		for i, f := range v.p.failures {
+			if i == 4 {
+				break
+			}
+			add(f)
+		}
+	}
+	for _, l := range v.recent {
+		add(l)
+	}
+	body := cardtext.Cut(strings.Join(lines, "\n"), noticeBody)
+	if body == "" {
+		body = "Ran for " + o.took.Round(time.Second).String() + "."
+	}
+	n := map[string]any{
+		"title":     cardtext.Cut(c.opts.Name+": "+text, maxState),
+		"body":      body,
+		"level":     "active",
+		"thread_id": threadID,
+	}
+	if len(c.opts.Slug) <= 64 {
+		n["collapse_id"] = c.opts.Slug
+	}
+	return n
+}
+
+// refused records a call that failed: the user hears of the first one, and a
+// refused key stops every call after it.
+func (c *card) refused(what string, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if errors.Is(err, ErrNoKey) || isStatus(err, http.StatusUnauthorized) || isStatus(err, http.StatusForbidden) {
+		c.dead = true
+	}
+	c.warn(what, err)
+}
+
+func contains(list []string, s string) bool {
+	for _, l := range list {
+		if l == s {
+			return true
+		}
+	}
+	return false
+}
+
+func sameJSON(a, b map[string]any) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	x, err1 := json.Marshal(a)
+	y, err2 := json.Marshal(b)
+	return err1 == nil && err2 == nil && bytes.Equal(x, y)
+}
+
+func isStatus(err error, status int) bool {
+	var ae *api.Error
+	return errors.As(err, &ae) && ae.Status == status
+}
+
+// transient reports whether a failed update may go through later: the
+// network, the server, or the rate limit (not the monthly quota).
+func transient(err error) bool {
+	var ae *api.Error
+	if !errors.As(err, &ae) {
+		return true
+	}
+	return ae.Status >= 500 || ae.Status == http.StatusTooManyRequests && ae.Code != api.CodeQuotaExceeded
+}
+
+// reason says why a call failed, without the key or the card's text.
+func reason(err error) string {
+	var ae *api.Error
+	var te *api.TransportError
+	switch {
+	case errors.As(err, &ae) && (ae.Status == http.StatusUnauthorized || ae.Status == http.StatusForbidden):
+		return fmt.Sprintf("PushWard refused the key: %d", ae.Status)
+	case errors.As(err, &ae):
+		s := fmt.Sprintf("PushWard answered %d", ae.Status)
+		if ae.Code != "" {
+			s += " " + ae.Code
+		}
+		return s
+	case errors.As(err, &te):
+		return "PushWard is unreachable"
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+		return "PushWard did not answer in time"
+	}
+	return err.Error()
+}

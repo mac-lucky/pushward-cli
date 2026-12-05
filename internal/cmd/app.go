@@ -126,6 +126,10 @@ func Execute(app *App, args []string) int {
 		fmt.Fprintf(app.Stderr, "pushward agent: %v\n", err)
 		return ExitOK
 	}
+	var status *exitStatus
+	if errors.As(err, &status) {
+		return status.code
+	}
 	var reported *reportedError
 	if !errors.As(err, &reported) {
 		fmt.Fprintf(app.Stderr, "error: %v\n", err)
@@ -139,6 +143,12 @@ type reportedError struct{ err error }
 
 func (e *reportedError) Error() string { return e.err.Error() }
 func (e *reportedError) Unwrap() error { return e.err }
+
+// exitStatus ends the process with a code that needs no message: pushward
+// run exits like the command it ran.
+type exitStatus struct{ code int }
+
+func (e *exitStatus) Error() string { return fmt.Sprintf("exit status %d", e.code) }
 
 // UsageError marks a mistake in how the command was invoked.
 type UsageError struct{ Err error }
@@ -170,9 +180,12 @@ func ExitCode(err error) int {
 	var ue *UsageError
 	var ae *api.Error
 	var te *api.TransportError
+	var es *exitStatus
 	switch {
 	case err == nil:
 		return ExitOK
+	case errors.As(err, &es):
+		return es.code
 	case errors.As(err, &ue):
 		return ExitUsage
 	case errors.Is(err, errWaitTimeout):

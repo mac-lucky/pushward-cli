@@ -1,0 +1,683 @@
+package run
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/mac-lucky/pushward-cli/internal/api"
+)
+
+// apiCall is one call the fake PushWard got.
+type apiCall struct {
+	op     string
+	params map[string]string
+	body   map[string]any
+}
+
+// fakeAPI answers every call with reply, or an empty object.
+type fakeAPI struct {
+	mu    sync.Mutex
+	calls []apiCall
+	reply func(ctx context.Context, op string) error
+}
+
+func (f *fakeAPI) call(ctx context.Context, op string, params map[string]string, _ url.Values, body map[string]any) ([]byte, error) {
+	var copied map[string]any
+	if body != nil {
+		b, _ := json.Marshal(body)
+		_ = json.Unmarshal(b, &copied)
+	}
+	f.mu.Lock()
+	f.calls = append(f.calls, apiCall{op, params, copied})
+	f.mu.Unlock()
+	if f.reply != nil {
+		if err := f.reply(ctx, op); err != nil {
+			return nil, err
+		}
+	}
+	return []byte(`{}`), nil
+}
+
+func (f *fakeAPI) sent(op string) []apiCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []apiCall
+	for _, c := range f.calls {
+		if c.op == op {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (f *fakeAPI) all() []apiCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]apiCall(nil), f.calls...)
+}
+
+// syncBuffer is a bytes.Buffer the pumps and the test can share; wrote, when
+// set, gets every write.
+type syncBuffer struct {
+	mu    sync.Mutex
+	b     bytes.Buffer
+	wrote chan<- string
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.wrote != nil {
+		s.wrote <- string(p)
+	}
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+func needShell(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("these tests run sh")
+	}
+}
+
+type ran struct {
+	code           int
+	stdout, stderr *syncBuffer
+}
+
+// runWith runs argv with a fake PushWard (nil for none) and opts.
+func runWith(t *testing.T, f *fakeAPI, opts Options, adjust func(*Runner), argv ...string) ran {
+	t.Helper()
+	out, errb := &syncBuffer{}, &syncBuffer{}
+	r := &Runner{Opts: opts, Stdin: strings.NewReader(""), Stdout: out, Stderr: errb, FromTerminal: func() bool { return false }}
+	if f != nil {
+		r.Call = f.call
+	} else {
+		r.NoCard = errors.New("no API key")
+	}
+	if adjust != nil {
+		adjust(r)
+	}
+	code := r.Run(context.Background(), argv)
+	return ran{code, out, errb}
+}
+
+func content(c apiCall) map[string]any {
+	m, _ := c.body["content"].(map[string]any)
+	return m
+}
+
+func TestExitCodes(t *testing.T) {
+	needShell(t)
+	for name, tc := range map[string]struct {
+		argv []string
+		want int
+	}{
+		"success":   {[]string{"sh", "-c", "exit 0"}, 0},
+		"exit 3":    {[]string{"sh", "-c", "exit 3"}, 3},
+		"not found": {[]string{"pushward-test-no-such-command"}, 127},
+		"no file":   {[]string{"./pushward-test-no-such-file"}, 127},
+		"signal":    {[]string{"sh", "-c", "kill -TERM $$"}, 128 + int(syscall.SIGTERM)},
+	} {
+		r := runWith(t, nil, Options{}, nil, tc.argv...)
+		if r.code != tc.want {
+			t.Errorf("%s: exit %d, want %d (stderr %q)", name, r.code, tc.want, r.stderr)
+		}
+	}
+	r := runWith(t, nil, Options{}, nil, "pushward-test-no-such-command")
+	if !strings.Contains(r.stderr.String(), "pushward-test-no-such-command: command not found") {
+		t.Errorf("stderr %q", r.stderr)
+	}
+}
+
+// A command that never started has no card, but its failure is told.
+func TestNotFoundNotifies(t *testing.T) {
+	f := &fakeAPI{}
+	r := runWith(t, f, Options{}, nil, "pushward-test-no-such-command", "--flag")
+	calls := f.all()
+	if r.code != 127 || len(calls) != 1 || calls[0].op != "createNotification" {
+		t.Fatalf("exit %d calls %+v", r.code, calls)
+	}
+	if b := calls[0].body; b["title"] != "pushward-test-no-such-command: Failed (exit 127)" || b["body"] != "pushward-test-no-such-command: command not found" {
+		t.Errorf("notification %v", b)
+	}
+}
+
+// Without a terminal the output goes through untouched, stdout and stderr
+// each to its own stream, whatever the card makes of it.
+func TestPassthroughPipes(t *testing.T) {
+	needShell(t)
+	script := `printf 'one\n\033[31mred\033[0m\r\nbin\001\002\377\n'; printf 'err line\n' >&2; printf '{"not":"terraform"}\n{broken\n'; printf 'tail'`
+	want := "one\n\033[31mred\033[0m\r\nbin\001\002\377\n{\"not\":\"terraform\"}\n{broken\ntail"
+	for _, progress := range []string{"off", "terraform", "packer"} {
+		f := &fakeAPI{}
+		r := runWith(t, f, Options{Progress: progress}, nil, "sh", "-c", script)
+		if r.code != 0 || r.stdout.String() != want || r.stderr.String() != "err line\n" {
+			t.Errorf("progress %s: exit %d\nstdout %q\nstderr %q", progress, r.code, r.stdout, r.stderr)
+		}
+	}
+}
+
+func scan(chunks ...string) *outputLog {
+	l := newOutputLog()
+	s := scanner{log: l}
+	for _, c := range chunks {
+		s.feed([]byte(c))
+	}
+	return l
+}
+
+func TestLastLine(t *testing.T) {
+	for name, tc := range map[string]struct {
+		in   []string
+		want string
+	}{
+		"colours":         {[]string{"\x1b[1;32mgreen\x1b[0m text\n"}, "green text"},
+		"progress bar":    {[]string{"Downloading  10%\rDownloading  50%\r"}, "Downloading  50%"},
+		"bar redrawn":     {[]string{"copying 1/3\rcopying 2/3"}, "copying 2/3"},
+		"bar cleared":     {[]string{"progress 90%\r          \r"}, "progress 90%"},
+		"crlf":            {[]string{"done\r\n"}, "done"},
+		"control chars":   {[]string{"a\x07b\x08c\x00d\n"}, "abcd"},
+		"tab":             {[]string{"a\tb\n"}, "a b"},
+		"title escape":    {[]string{"\x1b]0;window title\x07visible\n"}, "visible"},
+		"split escape":    {[]string{"\x1b[", "31", "mred\n"}, "red"},
+		"charset escape":  {[]string{"\x1b(Bplain\n"}, "plain"},
+		"blank lines":     {[]string{"kept\n\n   \n"}, "kept"},
+		"partial wins":    {[]string{"finished\nwaiting for input: "}, "waiting for input:"},
+		"other stream":    {[]string{"first\n", "second\n"}, "second"},
+		"invalid utf8":    {[]string{"ok \xff\xfe\n"}, "ok"},
+		"two-byte escape": {[]string{"\x1b7saved\x1b8\n"}, "saved"},
+	} {
+		if got := scan(tc.in...).line; got != tc.want {
+			t.Errorf("%s: %q, want %q", name, got, tc.want)
+		}
+	}
+	long := scan(strings.Repeat("x", 3*maxSegment) + "\n").line
+	if len(long) != maxSegment {
+		t.Errorf("a long line keeps %d bytes, want %d", len(long), maxSegment)
+	}
+	l := scan("1\n2\n3\n4\n5\n6\n7\n")
+	if strings.Join(l.recent, ",") != "3,4,5,6,7" {
+		t.Errorf("recent %v", l.recent)
+	}
+}
+
+// The card's line is masked like the agent's texts and cut to what the
+// server takes.
+func TestCardLineMaskedAndCut(t *testing.T) {
+	c := &card{opts: Options{}, log: scan("using PUSHWARD_API_TOKEN=hlk_abcdefgh12345678 now\n")}
+	if got := c.running()["state"]; got != "using PUSHWARD_API_TOKEN=*** now" {
+		t.Errorf("state %q", got)
+	}
+	c.log = scan(strings.Repeat("y", 1000) + "\n")
+	if got := c.running()["state"].(string); len([]rune(got)) != maxState || !strings.HasSuffix(got, "...") {
+		t.Errorf("long state is %d runes: %q", len([]rune(got)), got)
+	}
+}
+
+func TestCardLifecycle(t *testing.T) {
+	needShell(t)
+	f := &fakeAPI{}
+	r := runWith(t, f, Options{Slug: "build-1", Name: "make release"}, nil, "sh", "-c", "echo compiling; echo linked; exit 0")
+	if r.code != 0 {
+		t.Fatalf("exit %d", r.code)
+	}
+	calls := f.all()
+	if len(calls) != 3 || calls[0].op != "createActivity" || calls[1].op != "updateActivity" || calls[2].op != "updateActivity" {
+		t.Fatalf("calls %+v", calls)
+	}
+	if calls[0].body["slug"] != "build-1" || calls[0].body["name"] != "make release" || calls[0].body["ended_ttl"] != float64(endedTTL) {
+		t.Errorf("create %v", calls[0].body)
+	}
+	start := content(calls[1])
+	since, _ := start["start_date"].(float64)
+	if calls[1].body["state"] != "ongoing" || start["template"] != "countdown" || start["direction"] != "up" || time.Since(time.Unix(int64(since), 0)) > time.Minute {
+		t.Errorf("start %v", calls[1].body)
+	}
+	end := content(calls[2])
+	if calls[2].body["state"] != "ended" || end["state"] != "Done" || end["accent_color"] != "green" || end["subtitle"] != "linked" || end["start_date"] != nil {
+		t.Errorf("end %v", calls[2].body)
+	}
+	if len(f.sent("createNotification")) != 0 {
+		t.Error("a success sent a notification")
+	}
+}
+
+// A clock the server finds too far ahead loses its start date, not the card.
+func TestStartDateRefused(t *testing.T) {
+	needShell(t)
+	var once sync.Once
+	f := &fakeAPI{reply: func(_ context.Context, op string) error {
+		err := error(nil)
+		if op == "updateActivity" {
+			once.Do(func() { err = &api.Error{Method: "PATCH", Path: "/activities/s", Status: 422} })
+		}
+		return err
+	}}
+	r := runWith(t, f, Options{Slug: "s"}, nil, "sh", "-c", "exit 0")
+	ups := f.sent("updateActivity")
+	if r.code != 0 || len(ups) != 3 || content(ups[0])["start_date"] == nil || content(ups[1])["start_date"] != nil || r.stderr.String() != "" {
+		t.Errorf("exit %d stderr %q updates %+v", r.code, r.stderr, ups)
+	}
+}
+
+func TestFailureNotifies(t *testing.T) {
+	needShell(t)
+	f := &fakeAPI{}
+	r := runWith(t, f, Options{Slug: "backup-1", Name: "backup.sh"}, nil, "sh", "-c", "echo copying; sleep 0.2; echo 'disk full' >&2; exit 3")
+	if r.code != 3 {
+		t.Fatalf("exit %d", r.code)
+	}
+	ends := f.sent("updateActivity")
+	end := content(ends[len(ends)-1])
+	if end["state"] != "Failed (exit 3)" || end["accent_color"] != "red" || end["subtitle"] != "disk full" {
+		t.Errorf("end %v", end)
+	}
+	n := f.sent("createNotification")
+	if len(n) != 1 {
+		t.Fatalf("%d notifications", len(n))
+	}
+	b := n[0].body
+	if b["title"] != "backup.sh: Failed (exit 3)" || b["body"] != "copying\ndisk full" || b["collapse_id"] != "backup-1" || b["thread_id"] != threadID {
+		t.Errorf("notification %v", b)
+	}
+
+	for notify, want := range map[string]int{"never": 0, "always": 1} {
+		f := &fakeAPI{}
+		runWith(t, f, Options{Notify: notify}, nil, "sh", "-c", "exit 3")
+		if got := len(f.sent("createNotification")); got != want {
+			t.Errorf("--notify %s on failure: %d notifications", notify, got)
+		}
+	}
+	f = &fakeAPI{}
+	runWith(t, f, Options{Notify: "always"}, nil, "sh", "-c", "echo fine")
+	if n := f.sent("createNotification"); len(n) != 1 || !strings.HasSuffix(n[0].body["title"].(string), ": Done") {
+		t.Errorf("--notify always on success: %+v", n)
+	}
+}
+
+// --no-output keeps every byte of output off the card and out of the
+// notification.
+func TestNoOutput(t *testing.T) {
+	needShell(t)
+	f := &fakeAPI{}
+	r := runWith(t, f, Options{NoOutput: true, Every: 50 * time.Millisecond}, nil,
+		"sh", "-c", "echo private-marker-1; sleep 0.3; echo private-marker-2 >&2; exit 1")
+	if r.code != 1 || !strings.Contains(r.stdout.String(), "private-marker-1") {
+		t.Fatalf("exit %d stdout %q", r.code, r.stdout)
+	}
+	for _, c := range f.all() {
+		b, _ := json.Marshal(c.body)
+		if bytes.Contains(b, []byte("private-marker")) {
+			t.Errorf("%s carried output: %s", c.op, b)
+		}
+	}
+	n := f.sent("createNotification")
+	if len(n) != 1 || !strings.HasPrefix(n[0].body["body"].(string), "Ran for ") {
+		t.Errorf("notification %+v", n)
+	}
+	ups := f.sent("updateActivity")
+	if content(ups[0])["state"] != "Running" || content(ups[len(ups)-1])["state"] != "Failed (exit 1)" {
+		t.Errorf("updates %+v", ups)
+	}
+}
+
+// A burst of output costs no update per line: the start, the end, and in
+// between at most one update per interval.
+func TestCoalescing(t *testing.T) {
+	needShell(t)
+	f := &fakeAPI{}
+	started := time.Now()
+	r := runWith(t, f, Options{}, nil, "sh", "-c", `i=0; while [ $i -lt 1000 ]; do echo "line $i"; i=$((i+1)); done`)
+	if r.code != 0 || strings.Count(r.stdout.String(), "\n") != 1000 {
+		t.Fatalf("exit %d, %d lines", r.code, strings.Count(r.stdout.String(), "\n"))
+	}
+	if took := time.Since(started); took > 5*time.Second {
+		t.Fatalf("the burst took %s", took)
+	}
+	ups := f.sent("updateActivity")
+	if len(f.sent("createActivity")) != 1 || len(ups) < 2 || len(ups) > 4 {
+		t.Fatalf("%d updates for 1000 lines: %+v", len(ups), ups)
+	}
+	if got := content(ups[len(ups)-1])["subtitle"]; got != "line 999" {
+		t.Errorf("end subtitle %v", got)
+	}
+
+	// Slower output with a short interval: updates carry the latest line,
+	// still fewer than the lines.
+	f = &fakeAPI{}
+	runWith(t, f, Options{Every: 250 * time.Millisecond}, nil, "sh", "-c", `for i in 1 2 3 4 5 6 7 8; do echo "step $i"; sleep 0.1; done`)
+	ups = f.sent("updateActivity")
+	between := ups[1 : len(ups)-1]
+	if len(between) == 0 || len(between) >= 8 {
+		t.Fatalf("%d updates in between for 8 lines over 0.8s", len(between))
+	}
+	for _, u := range between {
+		if s, _ := content(u)["state"].(string); !strings.HasPrefix(s, "step ") {
+			t.Errorf("update state %q", s)
+		}
+	}
+}
+
+func TestAPIFailures(t *testing.T) {
+	needShell(t)
+	slow := func(ctx context.Context, op string) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	for name, tc := range map[string]struct {
+		reply func(context.Context, string) error
+		// calls is how many reach PushWard: a refused key stops them all.
+		calls int
+	}{
+		"unreachable": {func(context.Context, string) error {
+			return &api.TransportError{Method: "POST", Path: "/activities", Err: errors.New("connection refused")}
+		}, 2},
+		"401": {func(context.Context, string) error {
+			return &api.Error{Method: "POST", Path: "/activities", Status: 401, Code: "auth.invalid_token"}
+		}, 1},
+		"slow": {slow, 2},
+	} {
+		f := &fakeAPI{reply: tc.reply}
+		begun := time.Now()
+		r := runWith(t, f, Options{CallTimeout: 300 * time.Millisecond, EndWithin: 300 * time.Millisecond}, nil,
+			"sh", "-c", "echo started; exit 3")
+		took := time.Since(begun)
+		if r.code != 3 || r.stdout.String() != "started\n" {
+			t.Errorf("%s: exit %d stdout %q", name, r.code, r.stdout)
+		}
+		if took > 3*time.Second {
+			t.Errorf("%s: the run took %s", name, took)
+		}
+		if n := strings.Count(r.stderr.String(), "pushward:"); n != 1 || strings.Contains(r.stderr.String(), "hlk_") {
+			t.Errorf("%s: stderr %q", name, r.stderr)
+		}
+		if got := len(f.all()); got != tc.calls {
+			t.Errorf("%s: %d calls, want %d: %+v", name, got, tc.calls, f.all())
+		}
+	}
+
+	// A slow PushWard never holds up the command's start.
+	gate := make(chan struct{})
+	f := &fakeAPI{reply: func(ctx context.Context, op string) error {
+		select {
+		case <-gate:
+		case <-ctx.Done():
+		}
+		return nil
+	}}
+	wrote := make(chan string, 16)
+	out := &syncBuffer{wrote: wrote}
+	done := make(chan int, 1)
+	go func() {
+		r := &Runner{Call: f.call, Opts: Options{CallTimeout: 5 * time.Second, EndWithin: time.Second}, Stdin: strings.NewReader(""), Stdout: out, Stderr: &syncBuffer{}}
+		done <- r.Run(context.Background(), []string{"sh", "-c", "echo up; exit 0"})
+	}()
+	select {
+	case <-wrote:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the command did not start while PushWard hung")
+	}
+	close(gate)
+	if code := <-done; code != 0 {
+		t.Errorf("exit %d", code)
+	}
+}
+
+func TestNoKeyWarnsOnce(t *testing.T) {
+	needShell(t)
+	r := runWith(t, nil, Options{}, nil, "sh", "-c", "echo hi; exit 4")
+	if r.code != 4 || strings.Count(r.stderr.String(), "pushward:") != 1 || !strings.Contains(r.stderr.String(), "no API key") {
+		t.Errorf("exit %d stderr %q", r.code, r.stderr)
+	}
+}
+
+// waitFor returns once the output has had want in it.
+func waitFor(t *testing.T, wrote <-chan string, want string) {
+	t.Helper()
+	var seen string
+	deadline := time.After(5 * time.Second)
+	for !strings.Contains(seen, want) {
+		select {
+		case s := <-wrote:
+			seen += s
+		case <-deadline:
+			t.Fatalf("no %q in %q", want, seen)
+		}
+	}
+}
+
+func TestSignals(t *testing.T) {
+	needShell(t)
+	for name, tc := range map[string]struct {
+		sig          syscall.Signal
+		fromTerminal bool
+		want         int
+	}{
+		"SIGTERM":            {syscall.SIGTERM, false, 128 + int(syscall.SIGTERM)},
+		"SIGHUP":             {syscall.SIGHUP, false, 128 + int(syscall.SIGHUP)},
+		"SIGINT":             {syscall.SIGINT, false, 128 + int(syscall.SIGINT)},
+		"Ctrl-C at terminal": {syscall.SIGINT, true, 128 + int(syscall.SIGTERM)},
+	} {
+		f := &fakeAPI{}
+		sigs := make(chan os.Signal, 2)
+		wrote := make(chan string, 64)
+		out := &syncBuffer{wrote: wrote}
+		r := &Runner{Call: f.call, Opts: Options{Slug: "s"}, Stdin: strings.NewReader(""), Stdout: out, Stderr: &syncBuffer{},
+			Signals: sigs, FromTerminal: func() bool { return tc.fromTerminal }}
+		done := make(chan int, 1)
+		go func() { done <- r.Run(context.Background(), []string{"sh", "-c", "echo ready; exec sleep 30"}) }()
+		waitFor(t, wrote, "ready")
+		sigs <- tc.sig
+		if tc.fromTerminal {
+			// The terminal sent Ctrl-C to the command itself; pushward does
+			// not send a second one, so a command that ignores it runs on.
+			select {
+			case code := <-done:
+				t.Fatalf("%s: exited %d", name, code)
+			case <-time.After(300 * time.Millisecond):
+			}
+			sigs <- syscall.SIGTERM
+		}
+		var code int
+		select {
+		case code = <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: still running", name)
+		}
+		if code != tc.want {
+			t.Errorf("%s: exit %d, want %d", name, code, tc.want)
+		}
+		ups := f.sent("updateActivity")
+		end := content(ups[len(ups)-1])
+		if !strings.HasPrefix(end["state"].(string), "Stopped") || end["accent_color"] != "#8E8E93" {
+			t.Errorf("%s: end %v", name, end)
+		}
+		if n := f.sent("createNotification"); len(n) != 0 {
+			t.Errorf("%s: a stop sent a notification", name)
+		}
+	}
+}
+
+// A command killed by a signal pushward never got failed on its own: the
+// card says so and a notification goes out.
+func TestKilledCommandNotifies(t *testing.T) {
+	needShell(t)
+	f := &fakeAPI{}
+	r := runWith(t, f, Options{}, nil, "sh", "-c", "kill -KILL $$")
+	if r.code != 128+int(syscall.SIGKILL) {
+		t.Fatalf("exit %d", r.code)
+	}
+	ups := f.sent("updateActivity")
+	if got := content(ups[len(ups)-1])["state"]; got != "Stopped (SIGKILL)" {
+		t.Errorf("end %v", got)
+	}
+	if len(f.sent("createNotification")) != 1 {
+		t.Error("no notification")
+	}
+}
+
+func TestDefaultNameAndSlug(t *testing.T) {
+	for argv, want := range map[string]string{
+		"vagrant up":                                      "vagrant up",
+		"terraform apply -auto-approve -json":             "terraform apply",
+		"terraform -chdir=infra apply -auto-approve":      "terraform apply",
+		"/usr/local/bin/packer build -machine-readable .": "packer build",
+		"ansible-playbook -i hosts site.yml":              "ansible-playbook",
+		"./backup.sh /mnt/data":                           "backup.sh /mnt/data",
+		"docker compose up -d":                            "docker compose up",
+		`C:\tools\tofu.exe plan`:                          "tofu plan",
+		"env DEPLOY_PASSWORD=swordfish9 ./deploy.sh":      "env DEPLOY_PASSWORD=*** ./deploy.sh",
+	} {
+		if got := DefaultName(strings.Fields(argv)); got != want {
+			t.Errorf("DefaultName(%s) = %q, want %q", argv, got, want)
+		}
+	}
+	a, b := DefaultSlug([]string{"/usr/bin/Terraform.EXE"}), DefaultSlug([]string{"terraform"})
+	if !strings.HasPrefix(a, "run-terraform-") || len(a) != len("run-terraform-")+8 || a == b {
+		t.Errorf("slugs %q %q", a, b)
+	}
+	if s := DefaultSlug([]string{"./+++"}); !strings.HasPrefix(s, "run-cmd-") {
+		t.Errorf("slug %q", s)
+	}
+}
+
+func TestChooseParser(t *testing.T) {
+	for _, tc := range []struct {
+		mode, argv, want string
+	}{
+		{"auto", "terraform apply -auto-approve -json", "terraform"},
+		{"auto", "tofu destroy --json -auto-approve", "terraform"},
+		{"auto", "/opt/bin/terraform.exe apply -json", "terraform"},
+		{"auto", "terraform apply -auto-approve", ""},
+		{"auto", "packer build -machine-readable x.pkr.hcl", "packer"},
+		{"auto", "packer -machine-readable build x.pkr.hcl", "packer"},
+		{"auto", "packer build x.pkr.hcl", ""},
+		{"auto", "make -json", ""},
+		{"off", "terraform apply -json", ""},
+		{"terraform", "./apply.sh", "terraform"},
+		{"packer", "./image.sh", "packer"},
+	} {
+		got := ""
+		switch chooseParser(tc.mode, strings.Fields(tc.argv)).(type) {
+		case *terraform:
+			got = "terraform"
+		case *packer:
+			got = "packer"
+		}
+		if got != tc.want {
+			t.Errorf("--progress %s %s: %q, want %q", tc.mode, tc.argv, got, tc.want)
+		}
+	}
+}
+
+// fakeTool writes an executable called name that prints a fixture and exits
+// with code.
+func fakeTool(t *testing.T, name, fixtureName string, code int) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", fixtureName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	out := filepath.Join(dir, "out")
+	if err := os.WriteFile(out, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, name)
+	script := fmt.Sprintf("#!/bin/sh\ncat '%s'\nexit %d\n", out, code)
+	if err := os.WriteFile(path, []byte(script), 0o700); err != nil { // #nosec G306 -- a test script
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestTerraformRun(t *testing.T) {
+	needShell(t)
+	tf := fakeTool(t, "terraform", "terraform-apply-fail.jsonl", 1)
+	f := &fakeAPI{}
+	r := runWith(t, f, Options{Slug: "tf"}, nil, tf, "apply", "-auto-approve", "-json")
+	if r.code != 1 {
+		t.Fatalf("exit %d", r.code)
+	}
+	if out := r.stdout.String(); strings.Contains(out, `"@message"`) || !strings.Contains(out, "terraform_data.app: Creation errored after 0s\n") {
+		t.Errorf("printed %q", out)
+	}
+	ups := f.sent("updateActivity")
+	end := content(ups[len(ups)-1])
+	if end["template"] != "generic" || end["progress"] != 0.5 || end["state"] != "Failed (exit 1)" || end["subtitle"] != "Errored: terraform_data.app" {
+		t.Errorf("end %v", end)
+	}
+	n := f.sent("createNotification")
+	if len(n) != 1 {
+		t.Fatalf("%d notifications", len(n))
+	}
+	body := n[0].body["body"].(string)
+	if !strings.HasPrefix(body, "Errored: terraform_data.app\nterraform_data.app: local-exec provisioner error: Error running command") || strings.Contains(body, "{") {
+		t.Errorf("body %q", body)
+	}
+	if n[0].body["title"] != "terraform apply: Failed (exit 1)" {
+		t.Errorf("title %v", n[0].body["title"])
+	}
+
+	// --raw passes the JSON through for jq; the card reads it all the same.
+	f = &fakeAPI{}
+	r = runWith(t, f, Options{Raw: true}, nil, tf, "apply", "-auto-approve", "-json")
+	if r.stdout.String() != string(fixture(t, "terraform-apply-fail.jsonl")) {
+		t.Errorf("--raw printed %q", r.stdout)
+	}
+	ups = f.sent("updateActivity")
+	if end := content(ups[len(ups)-1]); end["subtitle"] != "Errored: terraform_data.app" {
+		t.Errorf("--raw end %v", end)
+	}
+
+	// A successful apply ends with a full bar.
+	tf = fakeTool(t, "tofu", "tofu-apply.jsonl", 0)
+	f = &fakeAPI{}
+	runWith(t, f, Options{}, nil, tf, "apply", "-auto-approve", "-json")
+	ups = f.sent("updateActivity")
+	if end := content(ups[len(ups)-1]); end["template"] != "generic" || end["progress"] != float64(1) || end["subtitle"] != "3 of 3 resources" || end["state"] != "Done" {
+		t.Errorf("tofu end %v", end)
+	}
+
+	// --progress off: the JSON goes through, the card is the plain one.
+	f = &fakeAPI{}
+	r = runWith(t, f, Options{Progress: "off"}, nil, tf, "apply", "-auto-approve", "-json")
+	ups = f.sent("updateActivity")
+	if r.stdout.String() != string(fixture(t, "tofu-apply.jsonl")) || content(ups[len(ups)-1])["template"] != "countdown" {
+		t.Errorf("--progress off: %v", content(ups[len(ups)-1]))
+	}
+}
+
+func TestPackerRun(t *testing.T) {
+	needShell(t)
+	pk := fakeTool(t, "packer", "packer-build-fail.csv", 1)
+	f := &fakeAPI{}
+	r := runWith(t, f, Options{}, nil, pk, "build", "-machine-readable", "build.pkr.hcl")
+	if r.code != 1 || strings.Contains(r.stdout.String(), ",ui,") {
+		t.Fatalf("exit %d printed %q", r.code, r.stdout)
+	}
+	ups := f.sent("updateActivity")
+	end := content(ups[len(ups)-1])
+	if end["template"] != "countdown" || !strings.HasPrefix(end["subtitle"].(string), "Failed build image.null.base: Script exited") {
+		t.Errorf("end %v", end)
+	}
+}

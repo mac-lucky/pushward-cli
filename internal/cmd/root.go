@@ -60,6 +60,7 @@ print the API response as JSON.`,
 		newVersionCmd(a),
 		newGHACmd(a),
 		newAgentCmd(a),
+		newRunCmd(a),
 	)
 	return group(root)
 }

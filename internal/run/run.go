@@ -1,0 +1,366 @@
+// Package run runs a command and shows it as a Live Activity from start to
+// exit: the elapsed time, the last line of output, and how it ended, with a
+// notification when it fails. Terraform's and OpenTofu's -json output and
+// packer's -machine-readable output are read for a progress bar and what
+// failed.
+//
+// The command comes first: it starts before any call to PushWard, its exit
+// code is pushward's, and a PushWard that is slow, down or refusing costs at
+// most one warning and a few seconds after the command exits.
+package run
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/url"
+	"os"
+	"os/exec"
+	"os/signal"
+	"sync"
+	"time"
+
+	"golang.org/x/term"
+)
+
+// Caller sends one operation of the PushWard API and returns the response
+// body. The cmd package backs it with the CLI's own client.
+type Caller func(ctx context.Context, op string, params map[string]string, query url.Values, body map[string]any) ([]byte, error)
+
+// ErrNoKey is what a Caller returns when it has no usable API key.
+var ErrNoKey = errors.New("no usable API key")
+
+// Options are pushward run's flags.
+type Options struct {
+	// Name and Slug name the card; DefaultName and DefaultSlug fill them.
+	Name, Slug string
+	// OwnSlug is true when Slug was made for this run.
+	OwnSlug bool
+	// NoOutput keeps the command's output off the card and out of the
+	// notification.
+	NoOutput bool
+	// Notify is failure, always or never.
+	Notify string
+	// Every is the least time between two updates of the card.
+	Every time.Duration
+	// Progress is auto, off, terraform or packer.
+	Progress string
+	// Raw prints a parsed stream as it is instead of its human text.
+	Raw bool
+	// CallTimeout bounds one call while the command runs, and EndWithin all
+	// of them once it has exited.
+	CallTimeout, EndWithin time.Duration
+}
+
+const (
+	DefaultEvery = 10 * time.Second
+	// MinEvery keeps --every from spending the update quota in minutes.
+	MinEvery = 5 * time.Second
+
+	defaultCallTimeout = 10 * time.Second
+	defaultEndWithin   = 10 * time.Second
+	// drainWait is how long output may still come once the command has
+	// exited, from a process it left behind holding its stdout.
+	drainWait = 2 * time.Second
+)
+
+// Runner runs one command.
+type Runner struct {
+	// Call reaches PushWard; nil runs the command with no card, and NoCard
+	// says why.
+	Call   Caller
+	NoCard error
+	Opts   Options
+
+	Stdin          io.Reader
+	Stdout, Stderr io.Writer
+
+	// Signals, when set, stands in for the process's stop signals.
+	Signals <-chan os.Signal
+	// FromTerminal reports whether an interrupt came from the terminal,
+	// which sent it to the command as well; nil asks the terminal.
+	FromTerminal func() bool
+
+	warnOnce sync.Once
+}
+
+// warn tells the user, once per run, that PushWard is out of the picture.
+// It never shows the key or the card's text.
+func (r *Runner) warn(what string, err error) {
+	r.warnOnce.Do(func() {
+		fmt.Fprintf(r.Stderr, "pushward: %s (%s)\n", what, reason(err))
+	})
+}
+
+// outcome is how the command ended.
+type outcome struct {
+	code int
+	// signal names the signal the command died of.
+	signal string
+	// stopped is true when pushward was told to stop (Ctrl-C, SIGTERM,
+	// SIGHUP) and passed it on.
+	stopped bool
+	took    time.Duration
+}
+
+func (o outcome) success() bool { return o.code == 0 && !o.stopped && o.signal == "" }
+
+// failed reports whether the outcome is worth a failure notification: a
+// command that failed on its own. A stop the user asked for is not, nor a
+// reader of its output going away (SIGPIPE, as in pushward run ... | head).
+func (o outcome) failed() bool {
+	return !o.success() && !o.stopped && o.signal != "SIGPIPE"
+}
+
+// style is the outcome's text, icon and colour on the card.
+func (o outcome) style() (text, icon, color string) {
+	switch {
+	case o.success():
+		return "Done", "checkmark.circle.fill", "green"
+	case o.signal != "":
+		return "Stopped (" + o.signal + ")", "stop.circle.fill", "#8E8E93"
+	case o.stopped:
+		return "Stopped", "stop.circle.fill", "#8E8E93"
+	}
+	return fmt.Sprintf("Failed (exit %d)", o.code), "xmark.circle.fill", "red"
+}
+
+func (o Options) withDefaults() Options {
+	if o.Every <= 0 {
+		o.Every = DefaultEvery
+	}
+	if o.CallTimeout <= 0 {
+		o.CallTimeout = defaultCallTimeout
+	}
+	if o.EndWithin <= 0 {
+		o.EndWithin = defaultEndWithin
+	}
+	if o.Notify == "" {
+		o.Notify = "failure"
+	}
+	if o.Progress == "" {
+		o.Progress = "auto"
+	}
+	return o
+}
+
+// pipe is one output of the command being read.
+type pipe struct {
+	r *os.File
+	s *stream
+}
+
+// Run runs argv and returns the exit code to leave with: the command's, 128
+// plus the signal for one that died of a signal, 127 for a command that does
+// not exist and 126 for one that cannot run.
+func (r *Runner) Run(ctx context.Context, argv []string) int {
+	o := r.Opts.withDefaults()
+	log := newOutputLog()
+	log.parse = chooseParser(o.Progress, argv)
+	if o.Name == "" {
+		o.Name = DefaultName(argv)
+	}
+	if o.Slug == "" {
+		o.Slug, o.OwnSlug = DefaultSlug(argv), true
+	}
+	c := &card{call: r.Call, opts: o, log: log, warn: r.warn, own: o.OwnSlug, started: time.Now()}
+	if r.Call == nil && r.NoCard != nil {
+		r.warn("no Live Activity for this run", r.NoCard)
+	}
+
+	sigs := r.Signals
+	if sigs == nil {
+		ch := make(chan os.Signal, 4)
+		signal.Notify(ch, stopSignals...)
+		defer signal.Stop(ch)
+		sigs = ch
+	}
+	defer quietPipe()()
+
+	cmd := exec.Command(argv[0], argv[1:]...) // #nosec G204 -- running the user's command is the point
+	cmd.Stdin = r.Stdin
+	// Only a stdin that is not a file is copied by a goroutine, which may
+	// block on a read past the command's exit.
+	cmd.WaitDelay = time.Second
+	out := newStream(log, r.Stdout, log.parse, o.Raw)
+	errOut := newStream(log, r.Stderr, nil, false)
+	var pipes []pipe
+	var theirs []*os.File
+	stopResize := func() {}
+	defer func() { stopResize() }()
+	closeAll := func() {
+		for _, f := range theirs {
+			_ = f.Close()
+		}
+		for _, p := range pipes {
+			_ = p.r.Close()
+		}
+	}
+	if t := terminal(r.Stdout); t != nil {
+		// A terminal gets a terminal: colours, line buffering and progress
+		// bars stay as they are without pushward between. stdin stays the
+		// real one, so prompts read it as before.
+		if master, tty, err := openPTY(t); err == nil {
+			cmd.Stdout = tty
+			if terminal(r.Stderr) != nil {
+				cmd.Stderr = tty
+			}
+			theirs = append(theirs, tty)
+			pipes = append(pipes, pipe{master, out})
+			stopResize = watchSize(t, master)
+		}
+	}
+	for _, p := range []struct {
+		set *io.Writer
+		s   *stream
+	}{{&cmd.Stdout, out}, {&cmd.Stderr, errOut}} {
+		if *p.set != nil {
+			continue
+		}
+		pr, pw, err := os.Pipe()
+		if err != nil {
+			closeAll()
+			fmt.Fprintf(r.Stderr, "pushward: %v\n", err)
+			return 1
+		}
+		*p.set = pw
+		theirs = append(theirs, pw)
+		pipes = append(pipes, pipe{pr, p.s})
+	}
+
+	c.started = time.Now()
+	err := cmd.Start()
+	for _, f := range theirs {
+		_ = f.Close()
+	}
+	if err != nil {
+		theirs = nil
+		closeAll()
+		code, msg := startFailure(err)
+		fmt.Fprintf(r.Stderr, "pushward: %s: %s\n", argv[0], msg)
+		log.mu.Lock()
+		log.finished(argv[0] + ": " + msg)
+		log.mu.Unlock()
+		if r.Call != nil {
+			// Nothing ran, so there is no card, but a failure still tells.
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), o.EndWithin)
+			defer cancel()
+			c.finish(ctx, outcome{code: code})
+		}
+		return code
+	}
+
+	calls, cancelCalls := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancelCalls()
+	exited := make(chan outcome, 1)
+	cardDone := make(chan struct{})
+	if r.Call != nil {
+		go func() {
+			defer close(cardDone)
+			c.run(calls, exited)
+		}()
+	} else {
+		close(cardDone)
+	}
+
+	var wg sync.WaitGroup
+	for _, p := range pipes {
+		wg.Go(func() { pump(p.s, p.r) })
+	}
+	drained := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(drained)
+	}()
+	waited := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(waited)
+	}()
+
+	fromTerminal := r.FromTerminal
+	if fromTerminal == nil {
+		fromTerminal = terminalSentInterrupt
+	}
+	stopped := false
+	done := ctx.Done()
+wait:
+	for {
+		select {
+		case sig := <-sigs:
+			stopped = true
+			forward(cmd.Process, sig, fromTerminal)
+		case <-done:
+			done = nil
+			stopped = true
+			_ = cmd.Process.Signal(terminate)
+		case <-waited:
+			break wait
+		}
+	}
+	select {
+	case <-drained:
+	case <-time.After(drainWait):
+		// Something the command started still holds its output: stop
+		// reading it.
+		for _, p := range pipes {
+			_ = p.r.Close()
+		}
+	}
+
+	code, sig := 1, ""
+	if ps := cmd.ProcessState; ps != nil {
+		code, sig = exitStatus(ps)
+	}
+	exited <- outcome{code: code, signal: sig, stopped: stopped, took: time.Since(c.started)}
+	end := time.AfterFunc(o.EndWithin, cancelCalls)
+	defer end.Stop()
+	select {
+	case <-cardDone:
+	case <-time.After(o.EndWithin + time.Second):
+	}
+	return code
+}
+
+// pump copies one output of the command into its stream until it ends. When
+// the stream's reader goes away, pump stops reading, so the command gets
+// EPIPE on its next write, as it would without pushward between.
+func pump(s *stream, f *os.File) {
+	buf := make([]byte, 32<<10)
+	for {
+		n, err := f.Read(buf)
+		if n > 0 {
+			if _, werr := s.Write(buf[:n]); werr != nil {
+				_ = f.Close()
+				return
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+	s.flush()
+}
+
+// terminal returns w when it is a terminal.
+func terminal(w io.Writer) *os.File {
+	f, ok := w.(*os.File)
+	if ok && term.IsTerminal(int(f.Fd())) { // #nosec G115 -- a file descriptor fits in int
+		return f
+	}
+	return nil
+}
+
+// startFailure is the exit code and message for a command that did not
+// start, as a shell has them.
+func startFailure(err error) (int, string) {
+	switch {
+	case errors.Is(err, exec.ErrNotFound), errors.Is(err, fs.ErrNotExist):
+		return 127, "command not found"
+	case errors.Is(err, fs.ErrPermission):
+		return 126, "permission denied"
+	}
+	return 126, err.Error()
+}

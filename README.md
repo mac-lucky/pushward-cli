@@ -167,6 +167,29 @@ A gauge takes up to 4 `thresholds`. A single one inside the range is a target, d
 pushward activity update humidity --template gauge --value 38 --min 0 --max 100 --unit % -F 'content.thresholds=[{"value":45}]'
 ```
 
+## Long commands
+
+`pushward run` runs any command and shows it as a Live Activity until it exits: how long it has been going, the last line it printed, and at the end whether it worked. pushward's own flags go before the command, and `--` ends them.
+
+```sh
+pushward run -- vagrant up
+pushward run -- terraform apply -auto-approve -json
+pushward run -- tofu destroy -auto-approve -json
+pushward run -- packer build -machine-readable image.pkr.hcl
+pushward run --name "Provision web" -- ansible-playbook -i inventory site.yml
+pushward run --name "Nightly backup" --notify always -- ./backup.sh /mnt/data
+```
+
+The command starts right away with your stdin, stdout and stderr, and pushward exits with its exit code, or 128 plus the signal number when it died of a signal, like a shell. Ctrl-C, SIGTERM and SIGHUP reach the command and pushward waits for it to finish. On a terminal (macOS and Linux) the command writes to a terminal of its own the size of yours, so colours, progress bars and a prompt like terraform's "Enter a value" work as they do without pushward. Piped, from cron or CI, and on Windows, its output goes through byte for byte, stdout and stderr each to its own stream.
+
+The card is a timer counting up, with the last line of output as its text (escape codes and progress bar redraws taken out). It ends green on exit 0, red with the exit code otherwise, and grey when you stopped it. A failure also sends a notification with the exit code and the last few lines; `--notify always` sends one for every run, `--notify never` for none. Each run gets a card of its own, `run-<program>-<random>`; `--slug` reuses one, `--name` renames it. The timer needs the iOS app 1.19.0 or later.
+
+Terraform and OpenTofu with `-json`, and Packer with `-machine-readable`, get more. For Terraform the card turns into a progress bar once the plan is known, resources applied out of the plan's total, with the resource being applied as its text, and the failure notification names the resources that errored and the error messages. The terminal shows the text of each event instead of the JSON; add `--raw` when you pipe the JSON to `jq`. Packer prints its usual text instead of the CSV, and the card shows its latest message and the build that failed. Packer gives no step count, so it gets no bar. `--progress off` turns this off, and `--progress terraform` or `--progress packer` turns it on for a wrapper script that `auto` doesn't recognise. Lines that are not in the format go through as they are, and the card falls back to the plain one.
+
+Every update counts against your Live Activity quota. A run costs a create, the start, at most one update every 10 seconds while what the card shows changes (`--every`, 5s at the least), and the end, never one per line of output. The ended card stays on the Lock Screen for 15 minutes and is then deleted, so a busy cron job doesn't fill the account with old runs.
+
+What leaves your machine: the card's name (the program and up to two words after it, like `terraform apply`, unless you pass `--name`) and the last line of output, with values that look like credentials masked the way the agent hooks mask them. Live Activities are not end-to-end encrypted; the failure notification is, when an encryption key is set. `--no-output` keeps the output off the card and out of the notification, which then carry only the name, the time and the result. With no key, or with PushWard down or refusing the key, the command runs anyway and pushward prints one warning to stderr. The GitHub Action does not take `run`: its image has none of your job's tools.
+
 ## Widgets, schedules, email
 
 ```sh

@@ -1,0 +1,10 @@
+1796433990,,ui,say,==> image.null.base: Running local shell script: /tmp/pk/packer-shell3313725193
+1796433991,,ui,say,==> image.null.base: installing packages
+1796433991,,ui,say,==> image.null.base: Provisioning step had errors: Running the cleanup provisioner%!(PACKER_COMMA) if present...
+1796433991,,ui,error,Build 'image.null.base' errored after 192 milliseconds 93 microseconds: Script exited with non-zero exit status: 4. Allowed exit codes are: [0]
+1796433991,,ui,say,\n==> Wait completed after 192 milliseconds 196 microseconds
+1796433991,,error-count,1
+1796433991,,ui,error,\n==> Some builds didn't complete successfully and had errors:
+1796433991,image.null.base,error,Script exited with non-zero exit status: 4. Allowed exit codes are: [0]
+1796433991,,ui,error,--> image.null.base: Script exited with non-zero exit status: 4. Allowed exit codes are: [0]
+1796433991,,ui,say,\n==> Builds finished but no artifacts were created.

@@ -54,10 +54,12 @@ var inputFlags = []struct {
 }
 
 // refusedInAction are the commands the Action will not run: auth writes a
-// config file, and e2e prints keys and decrypted text, which do not belong in
-// a job log. ghaArgs also refuses notification answers --follow.
+// config file, e2e prints keys and decrypted text, which do not belong in
+// a job log, and run would run a command inside the Action's image, which
+// has none of the job's tools. ghaArgs also refuses notification answers
+// --follow.
 var refusedInAction = map[string]bool{
-	"auth": true, "completion": true, "e2e": true, "gha": true, "help": true, "version": true,
+	"auth": true, "completion": true, "e2e": true, "gha": true, "help": true, "run": true, "version": true,
 }
 
 // sealedFlags carry text an encryption key seals: the notification fields
