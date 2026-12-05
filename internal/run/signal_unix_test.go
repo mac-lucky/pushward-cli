@@ -39,6 +39,17 @@ const (
 	waitReady = `while [ ! -e "$` + readyEnv + `" ]; do sleep 0.01; done; `
 )
 
+// trappedChild starts a child of the script that runs onTerm on a SIGTERM
+// and loops until then, and waits until its trap is set: a stop that comes
+// while the shell is still forking it can be lost, and the child would loop
+// on.
+func trappedChild(onTerm string) string {
+	mark := `"$` + readyEnv + `.child"`
+	return `(trap '` + onTerm + `' TERM; : > ` + mark + `; while :; do sleep 0.05; done) &
+while [ ! -e ` + mark + ` ]; do sleep 0.01; done
+`
+}
+
 func TestMain(m *testing.M) {
 	if os.Getenv(helperEnv) == "1" {
 		r := &Runner{Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr}
@@ -192,9 +203,8 @@ func TestStopJustAfterExit(t *testing.T) {
 // pushward's group got it twice, and terraform exits at once on a second one
 // instead of stopping cleanly.
 func TestGroupStopReachesCommandOnce(t *testing.T) {
-	const script = `n=0; trap 'n=$((n+1))' TERM
-(trap 'echo started-stopped; exit 0' TERM; while :; do sleep 0.05; done) &
-echo $$
+	script := `n=0; trap 'n=$((n+1))' TERM
+` + trappedChild("echo started-stopped; exit 0") + `echo $$
 while [ $n -eq 0 ]; do :; done
 sleep 0.5; wait; echo "terms $n"; exit $n`
 	h := startScript(t, script, func(c *exec.Cmd) {
@@ -227,9 +237,8 @@ func TestTreeStopReachesCommandOnce(t *testing.T) {
 	if _, err := exec.LookPath("pgrep"); err != nil {
 		t.Skip("needs pgrep")
 	}
-	const script = waitReady + `n=0; trap 'n=$((n+1))' TERM
-(trap 'exit 0' TERM; while :; do sleep 0.05; done) &
-echo $$
+	script := waitReady + `n=0; trap 'n=$((n+1))' TERM
+` + trappedChild("exit 0") + `echo $$
 while [ $n -eq 0 ]; do :; done
 sleep 0.5; wait; echo "terms $n"; exit $n`
 	h := startScript(t, script, func(c *exec.Cmd) {
