@@ -80,7 +80,11 @@ func controllingTerminal() (tty, foreground bool) {
 	}
 	defer func() { _ = unix.Close(fd) }()
 	fg, err := unix.IoctlGetInt(fd, unix.TIOCGPGRP)
-	return true, err == nil && fg == syscall.Getpgrp()
+	if err != nil {
+		return true, false
+	}
+	pg, err := unix.Getpgid(0)
+	return true, err == nil && fg == pg
 }
 
 // terminalSentInterrupt reports whether pushward, and with it the command,
