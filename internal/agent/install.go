@@ -117,8 +117,7 @@ type entry struct {
 	// was lists matchers earlier versions wrote for the event. A group of
 	// ours with one of them gets the current matcher on install.
 	was []string
-	// status is the spinner text Claude Code shows while the hook runs: a
-	// blocking hook keeps the terminal's own dialog from drawing, so this
+	// status is the spinner text Claude Code shows while the hook runs: it
 	// says where the question went and how to get it back.
 	status string
 }
