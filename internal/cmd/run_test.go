@@ -34,7 +34,7 @@ func TestRunCommand(t *testing.T) {
 		t.Fatalf("calls %+v", f.calls)
 	}
 	create, start, end := f.calls[0], f.calls[1], f.calls[2]
-	if create.Method != "POST" || create.Path != "/activities" || create.Body["name"] != "sh" || create.Body["ended_ttl"] != float64(900) || create.Auth != "Bearer hlk_test" {
+	if create.Method != "POST" || create.Path != "/activities" || create.Body["name"] != "sh" || create.Body["ended_ttl"] != float64(900) || create.Body["stale_ttl"] != float64(3600) || create.Auth != "Bearer hlk_test" {
 		t.Errorf("create %+v", create)
 	}
 	if start.Method != "PATCH" || start.Body["state"] != "ongoing" || str(start.Body, "content", "template") != "countdown" || str(start.Body, "content", "direction") != "up" {
@@ -144,11 +144,12 @@ func TestRunWithoutPushWard(t *testing.T) {
 func TestRunUsage(t *testing.T) {
 	_, srv := newFake(t)
 	for name, argv := range map[string][]string{
-		"no command":   {"run"},
-		"bad notify":   {"run", "--notify", "sometimes", "--", "true"},
-		"bad progress": {"run", "--progress", "ansible", "--", "true"},
-		"every 1s":     {"run", "--every", "1s", "--", "true"},
-		"bad slug":     {"run", "--slug", "no spaces", "--", "true"},
+		"no command":    {"run"},
+		"bad notify":    {"run", "--notify", "sometimes", "--", "true"},
+		"bad progress":  {"run", "--progress", "ansible", "--", "true"},
+		"every 1s":      {"run", "--every", "1s", "--", "true"},
+		"max-updates 2": {"run", "--max-updates", "2", "--", "true"},
+		"bad slug":      {"run", "--slug", "no spaces", "--", "true"},
 	} {
 		if r := runCLI(t, srv, nil, "", argv...); r.code != ExitUsage {
 			t.Errorf("%s: exit %d stderr %q", name, r.code, r.stderr)

@@ -69,7 +69,7 @@ func TestRunSIGTERM(t *testing.T) {
 	f.mu.Lock()
 	last := f.calls[len(f.calls)-1]
 	f.mu.Unlock()
-	if last.Body["state"] != "ended" || str(last.Body, "content", "state") != "Stopped (SIGTERM)" {
+	if last.Body["state"] != "ended" || !strings.HasPrefix(str(last.Body, "content", "state"), "Stopped (SIGTERM) after ") {
 		t.Errorf("end %+v", last)
 	}
 	if len(sentTo(f, "POST", "/notifications")) != 0 {
