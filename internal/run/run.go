@@ -48,8 +48,9 @@ type Options struct {
 	MaxUpdates int
 	// Progress is auto, off, terraform or packer.
 	Progress string
-	// Raw prints a parsed stream as it is instead of its human text.
-	Raw bool
+	// Raw prints a parsed stream as it is instead of its human text; nil
+	// does so when stdout is not a terminal, for jq or a file.
+	Raw *bool
 	// CallTimeout bounds one call while the command runs, and EndWithin all
 	// of them once it has exited.
 	CallTimeout, EndWithin time.Duration
@@ -263,7 +264,11 @@ func (r *Runner) Run(ctx context.Context, argv []string) int {
 	// Only a stdin that is not a file is copied by a goroutine, which may
 	// block on a read past the command's exit.
 	cmd.WaitDelay = time.Second
-	out := newStream(log, r.Stdout, log.parse, o.Raw)
+	raw := terminal(r.Stdout) == nil
+	if o.Raw != nil {
+		raw = *o.Raw
+	}
+	out := newStream(log, r.Stdout, log.parse, raw)
 	errOut := newStream(log, r.Stderr, nil, false)
 	var pipes []pipe
 	var theirs []*os.File

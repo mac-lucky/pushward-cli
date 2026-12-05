@@ -9,6 +9,7 @@ import (
 
 func newRunCmd(a *App) *cobra.Command {
 	var o run.Options
+	var raw bool
 	c := &cobra.Command{
 		Use:   "run [flags] -- <command> [<arg>...]",
 		Short: "Run a command and show it as a Live Activity until it exits",
@@ -47,10 +48,12 @@ terraform and tofu with -json, and packer with -machine-readable, are read
 as they run: once terraform applies, the card shows a bar of the resources
 applied out of the plan's total (data sources it reads are not counted, and
 a plan alone gets no bar) and the resource being applied, and the
-notification names the resources or the build that failed. Their output is
-printed as the text each line carries, so the terminal still reads; --raw
-prints the JSON or CSV unchanged, for jq. Packer gives no count of the
-steps ahead, so its card has no bar. --progress off reads nothing,
+notification names the resources or the build that failed. On a terminal
+their output is printed as the text each line carries, so it still reads;
+piped or written to a file it goes through unchanged, so pushward run --
+terraform apply -json | jq still works. --raw passes it through on a
+terminal too, --raw=false prints the text into a pipe. Packer gives no
+count of the steps ahead, so its card has no bar. --progress off reads nothing,
 --progress terraform or packer reads a command auto does not recognise.
 
 What leaves this machine: the card's name, the last line of output on the
@@ -83,6 +86,9 @@ Flags go before the command; -- ends them.`,
 			if err := checkRunOptions(&o); err != nil {
 				return err
 			}
+			if cmd.Flags().Changed("raw") {
+				o.Raw = &raw
+			}
 			r := &run.Runner{Opts: o, Stdin: a.Stdin, Stdout: a.Stdout, Stderr: a.Stderr}
 			if c, err := a.keyed(); err != nil {
 				r.NoCard = err
@@ -110,7 +116,7 @@ Flags go before the command; -- ends them.`,
 	c.Flags().DurationVar(&o.Every, "every", run.DefaultEvery, "least time between two updates of the card, at least 5s; later gaps grow from it")
 	c.Flags().IntVar(&o.MaxUpdates, "max-updates", run.DefaultMaxUpdates, "most Live Activity calls one run makes, create and end included (at least 3); each counts against the quota")
 	c.Flags().StringVar(&o.Progress, "progress", "auto", "read progress from: auto, off, terraform or packer")
-	c.Flags().BoolVar(&o.Raw, "raw", false, "print terraform's JSON or packer's CSV unchanged instead of its text")
+	c.Flags().BoolVar(&raw, "raw", false, "print terraform's JSON or packer's CSV unchanged instead of its text (default when stdout is not a terminal)")
 	return c
 }
 

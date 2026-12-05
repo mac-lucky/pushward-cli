@@ -141,6 +141,27 @@ func TestRunWithoutPushWard(t *testing.T) {
 	}
 }
 
+// Piped, terraform's JSON goes through as it is, for jq; --raw=false prints
+// the text each line carries instead.
+func TestRunRawWhenPiped(t *testing.T) {
+	skipNoShell(t)
+	f, srv := newFake(t)
+	runRoutes(f, "run-test")
+	const line = `{"@level":"info","@message":"Apply complete!","type":"apply_complete"}`
+	for _, tc := range []struct {
+		flags []string
+		want  string
+	}{
+		{nil, line + "\n"},
+		{[]string{"--raw=false"}, "Apply complete!\n"},
+	} {
+		argv := append(append([]string{"run", "--slug", "run-test", "--progress", "terraform"}, tc.flags...), "--", "sh", "-c", "echo '"+line+"'")
+		if r := runCLI(t, srv, nil, "", argv...); r.code != 0 || r.stdout != tc.want {
+			t.Errorf("%v: exit %d stdout %q", tc.flags, r.code, r.stdout)
+		}
+	}
+}
+
 func TestRunUsage(t *testing.T) {
 	_, srv := newFake(t)
 	for name, argv := range map[string][]string{

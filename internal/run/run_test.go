@@ -1116,7 +1116,8 @@ func TestTerraformRun(t *testing.T) {
 	needShell(t)
 	tf := fakeTool(t, "terraform", "terraform-apply-fail.jsonl", 1)
 	f := &fakeAPI{}
-	r := runWith(t, f, Options{Slug: "tf"}, nil, tf, "apply", "-auto-approve", "-json")
+	text := false
+	r := runWith(t, f, Options{Slug: "tf", Raw: &text}, nil, tf, "apply", "-auto-approve", "-json")
 	if r.code != 1 {
 		t.Fatalf("exit %d", r.code)
 	}
@@ -1140,11 +1141,12 @@ func TestTerraformRun(t *testing.T) {
 		t.Errorf("title %v", n[0].body["title"])
 	}
 
-	// --raw passes the JSON through for jq; the card reads it all the same.
+	// A stdout that is not a terminal gets the JSON as it is, for jq or a
+	// file, as --raw has it; the card reads it all the same.
 	f = &fakeAPI{}
-	r = runWith(t, f, Options{Raw: true}, nil, tf, "apply", "-auto-approve", "-json")
+	r = runWith(t, f, Options{}, nil, tf, "apply", "-auto-approve", "-json")
 	if r.stdout.String() != string(fixture(t, "terraform-apply-fail.jsonl")) {
-		t.Errorf("--raw printed %q", r.stdout)
+		t.Errorf("piped, printed %q", r.stdout)
 	}
 	ups = f.sent("updateActivity")
 	if end := content(ups[len(ups)-1]); end["subtitle"] != "Errored: terraform_data.app" {
@@ -1189,7 +1191,8 @@ func TestPackerRun(t *testing.T) {
 	needShell(t)
 	pk := fakeTool(t, "packer", "packer-build-fail.csv", 1)
 	f := &fakeAPI{}
-	r := runWith(t, f, Options{}, nil, pk, "build", "-machine-readable", "build.pkr.hcl")
+	text := false
+	r := runWith(t, f, Options{Raw: &text}, nil, pk, "build", "-machine-readable", "build.pkr.hcl")
 	if r.code != 1 || strings.Contains(r.stdout.String(), ",ui,") {
 		t.Fatalf("exit %d printed %q", r.code, r.stdout)
 	}
