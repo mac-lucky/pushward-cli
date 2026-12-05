@@ -164,6 +164,16 @@ func (o outcome) style() (text, icon, color string) {
 	return fmt.Sprintf("Failed (exit %d)", o.code), "xmark.circle.fill", "red"
 }
 
+// lasted is text with how long the run took: "Done in 4m12s", "Failed (exit
+// 1) after 4m12s".
+func (o outcome) lasted(text string) string {
+	took := o.took.Round(time.Second).String()
+	if o.success() {
+		return text + " in " + took
+	}
+	return text + " after " + took
+}
+
 func (o Options) withDefaults() Options {
 	if o.Every <= 0 {
 		o.Every = DefaultEvery

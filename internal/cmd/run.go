@@ -38,7 +38,8 @@ unchanged.
 The card ends green on exit 0 and red otherwise, and a failure also sends a
 notification with the exit code and the last lines of output (--notify
 always sends one either way, never sends none). A run you stop with Ctrl-C,
-Ctrl-\, SIGTERM or SIGHUP ends grey, with no notification.
+Ctrl-\, SIGTERM or SIGHUP ends grey, with no notification. A failed or
+stopped run's card shows how long it ran and the line it ended on.
 
 terraform and tofu with -json, and packer with -machine-readable, are read
 as they run: once terraform applies, the card shows a bar of the resources

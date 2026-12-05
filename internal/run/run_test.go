@@ -160,6 +160,19 @@ func content(c apiCall) map[string]any {
 	return m
 }
 
+// outcomeOf is an ended card's state without how long the run took, which
+// the generic card adds.
+func outcomeOf(end map[string]any) string {
+	s, _ := end["state"].(string)
+	if i := strings.LastIndex(s, " after "); i >= 0 {
+		return s[:i]
+	}
+	if i := strings.LastIndex(s, " in "); i >= 0 {
+		return s[:i]
+	}
+	return s
+}
+
 func TestExitCodes(t *testing.T) {
 	needShell(t)
 	for name, tc := range map[string]struct {
@@ -330,7 +343,10 @@ func TestFailureNotifies(t *testing.T) {
 	}
 	ends := f.sent("updateActivity")
 	end := content(ends[len(ends)-1])
-	if end["state"] != "Failed (exit 3)" || end["accent_color"] != "red" || end["subtitle"] != "disk full" {
+	// The generic card, which draws the outcome's colour and the subtitle on
+	// every app, with how long the run took.
+	if end["template"] != "generic" || !strings.HasPrefix(end["state"].(string), "Failed (exit 3) after ") || end["accent_color"] != "red" ||
+		end["icon"] != "xmark.circle.fill" || end["subtitle"] != "disk full" || end["progress"] != float64(1) {
 		t.Errorf("end %v", end)
 	}
 	n := f.sent("createNotification")
@@ -429,7 +445,7 @@ func TestNoOutput(t *testing.T) {
 		t.Errorf("notification %+v", n)
 	}
 	ups := f.sent("updateActivity")
-	if content(ups[0])["state"] != "Running" || content(ups[len(ups)-1])["state"] != "Failed (exit 1)" {
+	if content(ups[0])["state"] != "Running" || outcomeOf(content(ups[len(ups)-1])) != "Failed (exit 1)" {
 		t.Errorf("updates %+v", ups)
 	}
 	// No subtitle of its own, and none left from an earlier run.
@@ -990,7 +1006,7 @@ func TestKilledCommandNotifies(t *testing.T) {
 		t.Fatalf("exit %d", r.code)
 	}
 	ups := f.sent("updateActivity")
-	if got := content(ups[len(ups)-1])["state"]; got != "Stopped (SIGKILL)" {
+	if got := outcomeOf(content(ups[len(ups)-1])); got != "Stopped (SIGKILL)" {
 		t.Errorf("end %v", got)
 	}
 	if len(f.sent("createNotification")) != 1 {
@@ -1086,7 +1102,7 @@ func TestTerraformRun(t *testing.T) {
 	}
 	ups := f.sent("updateActivity")
 	end := content(ups[len(ups)-1])
-	if end["template"] != "generic" || end["progress"] != 0.5 || end["state"] != "Failed (exit 1)" || end["subtitle"] != "Errored: terraform_data.app" {
+	if end["template"] != "generic" || end["progress"] != 0.5 || outcomeOf(end) != "Failed (exit 1)" || end["subtitle"] != "Errored: terraform_data.app" {
 		t.Errorf("end %v", end)
 	}
 	n := f.sent("createNotification")
@@ -1117,7 +1133,7 @@ func TestTerraformRun(t *testing.T) {
 	f = &fakeAPI{}
 	runWith(t, f, Options{}, nil, tf, "apply", "-auto-approve", "-json")
 	ups = f.sent("updateActivity")
-	if end := content(ups[len(ups)-1]); end["template"] != "generic" || end["progress"] != float64(1) || end["subtitle"] != "3 of 3 resources" || end["state"] != "Done" {
+	if end := content(ups[len(ups)-1]); end["template"] != "generic" || end["progress"] != float64(1) || end["subtitle"] != "3 of 3 resources" || !strings.HasPrefix(end["state"].(string), "Done in ") {
 		t.Errorf("tofu end %v", end)
 	}
 
@@ -1156,7 +1172,7 @@ func TestPackerRun(t *testing.T) {
 	}
 	ups := f.sent("updateActivity")
 	end := content(ups[len(ups)-1])
-	if end["template"] != "countdown" || !strings.HasPrefix(end["subtitle"].(string), "Failed build image.null.base: Script exited") {
+	if end["template"] != "generic" || !strings.HasPrefix(end["subtitle"].(string), "Failed build image.null.base: Script exited") {
 		t.Errorf("end %v", end)
 	}
 }

@@ -54,7 +54,7 @@ func runScript(script, result string) int {
 	code := r.Run(context.Background(), []string{"sh", "-c", script})
 	state := ""
 	if ups := f.sent("updateActivity"); len(ups) > 0 {
-		state, _ = content(ups[len(ups)-1])["state"].(string)
+		state = outcomeOf(content(ups[len(ups)-1]))
 	}
 	line := fmt.Sprintf("%d|%s|%d", code, state, len(f.sent("createNotification")))
 	if err := os.WriteFile(result, []byte(line), 0o600); err != nil {
@@ -120,7 +120,7 @@ func TestQuitSignal(t *testing.T) {
 		t.Fatal("still running after SIGQUIT")
 	}
 	ups := f.sent("updateActivity")
-	if end := content(ups[len(ups)-1]); end["state"] != "Stopped (SIGQUIT)" {
+	if end := content(ups[len(ups)-1]); outcomeOf(end) != "Stopped (SIGQUIT)" {
 		t.Errorf("end %v", end)
 	}
 	if errb.String() != "" {
@@ -168,7 +168,7 @@ func TestStopJustAfterExit(t *testing.T) {
 			t.Fatalf("%s: still running", name)
 		}
 		ups := f.sent("updateActivity")
-		if end := content(ups[len(ups)-1]); end["state"] != tc.state || end["accent_color"] != "#8E8E93" {
+		if end := content(ups[len(ups)-1]); outcomeOf(end) != tc.state || end["accent_color"] != "#8E8E93" {
 			t.Errorf("%s: end %v", name, end)
 		}
 		if n := f.sent("createNotification"); len(n) != 0 {

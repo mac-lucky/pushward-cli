@@ -433,7 +433,13 @@ func (c *card) finish(ctx context.Context, o outcome) {
 }
 
 // final is the card's last content: the outcome in its state, icon and
-// colour, and in the subtitle what failed or the last line.
+// colour, and in the subtitle what failed or the last line. A plain run that
+// worked keeps its timer, which stops at how long the run took and draws a
+// check. Any other end is the generic card, which every app draws with the
+// outcome's icon and colour and the subtitle: an ended timer draws a green
+// check and "Ended" on iOS, and no subtitle, whatever the outcome. The bar
+// stays as far as the run got, a card that had none ends full, and with no
+// timer the state says how long the run took.
 func (c *card) final(o outcome, v view) map[string]any {
 	text, icon, color := o.style()
 	content := map[string]any{"state": text, "icon": icon, "accent_color": color}
@@ -441,22 +447,28 @@ func (c *card) final(o outcome, v view) map[string]any {
 	if !o.success() && v.p != nil && len(v.p.failures) > 0 {
 		sub = v.p.failures[0]
 	}
-	if v.bar() {
+	switch {
+	case v.bar():
 		done := v.p.done
 		if o.success() {
 			done = v.p.total
 		}
-		content["template"] = "generic"
 		content["progress"] = min(float64(done)/float64(v.p.total), 1)
-		content["start_date"] = nil
 		if sub == "" {
 			sub = v.count(done)
 		}
-	} else {
+	case o.success():
 		content["template"] = "countdown"
-		if sub == "" {
-			sub = v.line
-		}
+	default:
+		content["progress"] = 1
+	}
+	if content["template"] == nil {
+		content["template"] = "generic"
+		content["start_date"] = nil
+		content["state"] = o.lasted(text)
+	}
+	if sub == "" {
+		sub = v.line
 	}
 	content["subtitle"] = nil
 	if sub = shown(sub, maxState); sub != "" {
