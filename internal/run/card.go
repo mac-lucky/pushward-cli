@@ -44,7 +44,11 @@ type card struct {
 	// started is when the command started.
 	started time.Time
 
-	up bool
+	// up is true once the card may show on the devices: its start went
+	// out. cut is true when the command's exit cut its create short, which
+	// may have landed, and early when the command exited between the create
+	// and the start.
+	up, cut, early bool
 	// stuck stops the updates after a refusal that would come again.
 	stuck    bool
 	last     map[string]any
@@ -165,9 +169,12 @@ func (c *card) send(ctx context.Context, op string, params map[string]string, bo
 }
 
 // run starts the card, keeps it up to date until the command exits, then
-// ends it and sends the notification.
-func (c *card) run(ctx context.Context, exited <-chan outcome) {
-	c.up = c.begin(ctx)
+// ends it and sends the notification. live is cancelled when the command
+// exits: a start or an update still under way then is cut short, so the end
+// has the whole of its budget (EndWithin) and goes out after it, not after a
+// call that no longer matters. calls carries the end and the notification.
+func (c *card) run(calls, live context.Context, exited <-chan outcome) {
+	c.up = c.begin(calls, live)
 	var timer *time.Timer
 	var tick <-chan time.Time
 	defer func() {
@@ -176,12 +183,21 @@ func (c *card) run(ctx context.Context, exited <-chan outcome) {
 		}
 	}()
 	for {
+		// The exit comes first: select picks at random among the cases
+		// ready, and an update that was waiting is no use once the command
+		// has exited.
 		select {
 		case o := <-exited:
-			c.finish(ctx, o)
+			c.finish(calls, o)
+			return
+		default:
+		}
+		select {
+		case o := <-exited:
+			c.finish(calls, o)
 			return
 		case <-c.log.changed:
-			if !c.up || c.stuck || tick != nil {
+			if !c.up || c.stuck || tick != nil || live.Err() != nil {
 				continue
 			}
 			// At most one update per interval, with what the card shows
@@ -191,19 +207,33 @@ func (c *card) run(ctx context.Context, exited <-chan outcome) {
 				tick = timer.C
 				continue
 			}
-			c.update(ctx)
+			c.update(live)
 		case <-tick:
 			tick = nil
-			c.update(ctx)
+			if live.Err() == nil {
+				c.update(live)
+			}
 		}
 	}
 }
 
-// begin creates the card and shows it.
-func (c *card) begin(ctx context.Context) bool {
+// begin creates the card and shows it, and reports whether it may be up. A
+// call the command's exit cut short (live) may still have landed: finish
+// deletes a card of this run's own that may have been created, and ends one
+// whose start may have gone out. A command that exited between the two gets
+// no start.
+func (c *card) begin(calls, live context.Context) bool {
 	create := map[string]any{"slug": c.opts.Slug, "name": c.opts.Name, "ended_ttl": endedTTL}
-	if err := c.send(ctx, "createActivity", nil, create); err != nil {
+	if err := c.send(live, "createActivity", nil, create); err != nil {
+		if cutShort(live, err) {
+			c.cut = true
+			return false
+		}
 		c.refused("no Live Activity for this run", err)
+		return false
+	}
+	if live.Err() != nil {
+		c.early = true
 		return false
 	}
 	content := c.running()
@@ -215,20 +245,29 @@ func (c *card) begin(ctx context.Context) bool {
 	if first["template"] == "countdown" {
 		first["start_date"] = c.started.Unix()
 	}
-	err := c.send(ctx, "updateActivity", c.params(), map[string]any{"state": "ongoing", "content": first})
+	err := c.send(live, "updateActivity", c.params(), map[string]any{"state": "ongoing", "content": first})
 	if isStatus(err, http.StatusUnprocessableEntity) && first["start_date"] != nil {
-		err = c.send(ctx, "updateActivity", c.params(), map[string]any{"state": "ongoing", "content": content})
+		err = c.send(live, "updateActivity", c.params(), map[string]any{"state": "ongoing", "content": content})
 	}
 	if err != nil {
-		c.refused("no Live Activity for this run", err)
-		if c.own {
-			// A created card stays on the account until it is deleted.
-			_ = c.send(ctx, "deleteActivity", c.params(), nil)
+		if cutShort(live, err) {
+			return true
 		}
+		c.refused("no Live Activity for this run", err)
+		c.dropOwn(calls)
 		return false
 	}
 	c.last, c.lastSent = content, time.Now()
 	return true
+}
+
+// dropOwn deletes a card made for this run that never showed: it would stay
+// on the account until deleted. A delete does not count against the quota,
+// and its failure is nothing the user can act on.
+func (c *card) dropOwn(ctx context.Context) {
+	if c.own && !c.isDead() {
+		_ = c.send(ctx, "deleteActivity", c.params(), nil)
+	}
 }
 
 func (c *card) update(ctx context.Context) {
@@ -238,6 +277,10 @@ func (c *card) update(ctx context.Context) {
 	}
 	c.lastSent = time.Now()
 	if err := c.send(ctx, "updateActivity", c.params(), map[string]any{"content": content}); err != nil {
+		if cutShort(ctx, err) {
+			// The end covers it.
+			return
+		}
 		c.refused("the Live Activity stopped updating", err)
 		if isStatus(err, http.StatusNotFound) {
 			c.up = false
@@ -255,12 +298,17 @@ func (c *card) finish(ctx context.Context, o outcome) {
 		return
 	}
 	var wg sync.WaitGroup
-	if c.up {
+	switch {
+	case c.up, c.early && !c.own:
+		// A --slug card that never started may still show an earlier run's
+		// card, which this run's end replaces.
 		wg.Go(func() {
 			if err := c.send(ctx, "updateActivity", c.params(), map[string]any{"state": "ended", "content": c.final(o, v)}); err != nil {
 				c.refused("the Live Activity did not end", err)
 			}
 		})
+	case c.early, c.cut:
+		wg.Go(func() { c.dropOwn(ctx) })
 	}
 	if c.wantsNotice(o) {
 		wg.Go(func() {
@@ -406,6 +454,12 @@ func sameJSON(a, b map[string]any) bool {
 	x, err1 := json.Marshal(a)
 	y, err2 := json.Marshal(b)
 	return err1 == nil && err2 == nil && bytes.Equal(x, y)
+}
+
+// cutShort reports whether err is a call cancelled by the command's exit
+// (live), which may still have landed.
+func cutShort(live context.Context, err error) bool {
+	return live.Err() != nil && errors.Is(err, context.Canceled)
 }
 
 func isStatus(err error, status int) bool {

@@ -90,6 +90,9 @@ type Runner struct {
 	// pushward has no controlling terminal.
 	OwnGroup func() bool
 
+	// afterExit, when set, is called once the command has exited.
+	afterExit func()
+
 	warnOnce sync.Once
 	// exited is how the command ended, for Die.
 	exited *os.ProcessState
@@ -310,10 +313,12 @@ func (r *Runner) Run(ctx context.Context, argv []string) int {
 
 	exited := make(chan outcome, 1)
 	cardDone := make(chan struct{})
+	live, stopLive := context.WithCancel(calls)
+	defer stopLive()
 	if r.Call != nil {
 		go func() {
 			defer close(cardDone)
-			c.run(calls, exited)
+			c.run(calls, live, exited)
 		}()
 	} else {
 		close(cardDone)
@@ -353,6 +358,11 @@ wait:
 		case <-waited:
 			break wait
 		}
+	}
+	// A start or an update still under way is no use now: the end goes next.
+	stopLive()
+	if r.afterExit != nil {
+		r.afterExit()
 	}
 	code, sig := 1, ""
 	if ps := cmd.ProcessState; ps != nil {

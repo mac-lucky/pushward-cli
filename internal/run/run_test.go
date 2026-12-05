@@ -29,11 +29,29 @@ type apiCall struct {
 	body   map[string]any
 }
 
-// fakeAPI answers every call with reply, or an empty object.
+// fakeAPI answers every call with reply, or an empty object, after the
+// delay its kind has (kind), cut short by the call's context unless deaf.
 type fakeAPI struct {
 	mu    sync.Mutex
 	calls []apiCall
 	reply func(ctx context.Context, op string) error
+	delay map[string]time.Duration
+	deaf  bool
+}
+
+// kind names a call for fakeAPI.delay: its op, or for updateActivity start,
+// end or update.
+func kind(op string, body map[string]any) string {
+	if op != "updateActivity" {
+		return op
+	}
+	switch body["state"] {
+	case "ongoing":
+		return "start"
+	case "ended":
+		return "end"
+	}
+	return "update"
 }
 
 func (f *fakeAPI) call(ctx context.Context, op string, params map[string]string, _ url.Values, body map[string]any) ([]byte, error) {
@@ -45,6 +63,19 @@ func (f *fakeAPI) call(ctx context.Context, op string, params map[string]string,
 	f.mu.Lock()
 	f.calls = append(f.calls, apiCall{op, params, copied})
 	f.mu.Unlock()
+	if d := f.delay[kind(op, body)]; d > 0 {
+		t := time.NewTimer(d)
+		if f.deaf {
+			<-t.C
+		} else {
+			select {
+			case <-t.C:
+			case <-ctx.Done():
+				t.Stop()
+				return nil, &api.TransportError{Method: "X", Path: "/", Err: ctx.Err()}
+			}
+		}
+	}
 	if f.reply != nil {
 		if err := f.reply(ctx, op); err != nil {
 			return nil, err
@@ -510,7 +541,9 @@ func TestAPIFailures(t *testing.T) {
 		"401": {func(context.Context, string) error {
 			return &api.Error{Method: "POST", Path: "/activities", Status: 401, Code: "auth.invalid_token"}
 		}, 1},
-		"slow": {slow, 2},
+		// The create still under way when the command exits may have
+		// landed, so its card is deleted too.
+		"slow": {slow, 3},
 	} {
 		f := &fakeAPI{reply: tc.reply}
 		begun := time.Now()
@@ -555,6 +588,88 @@ func TestAPIFailures(t *testing.T) {
 	close(gate)
 	if code := <-done; code != 0 {
 		t.Errorf("exit %d", code)
+	}
+}
+
+// kinds lists the calls f got, by kind.
+func (f *fakeAPI) kinds() []string {
+	var out []string
+	for _, c := range f.all() {
+		out = append(out, kind(c.op, c.body))
+	}
+	return out
+}
+
+// A slow PushWard still gets the card ended: once the command exits, a start
+// or an update still under way is cut short and the end goes out with all of
+// its time, never after an update that no longer matters. A card that never
+// started is not started once the command has exited.
+func TestSlowPushWardEnds(t *testing.T) {
+	needShell(t)
+	for name, tc := range map[string]struct {
+		delay  map[string]time.Duration
+		deaf   bool
+		slug   string
+		script string
+		every  time.Duration
+		want   []string
+	}{
+		// Seconds a call: the command exits while the start is under way.
+		"every call slow": {
+			delay:  map[string]time.Duration{"createActivity": 1500 * time.Millisecond, "start": 1500 * time.Millisecond, "end": 1500 * time.Millisecond, "createNotification": 1500 * time.Millisecond},
+			script: "echo working; sleep 2; exit 3",
+			want:   []string{"createActivity", "start", "end", "createNotification"},
+		},
+		// An update that hangs is cut short by the exit, and no other one
+		// goes out after it.
+		"update hangs": {
+			delay:  map[string]time.Duration{"update": time.Minute},
+			script: "echo one; sleep 0.3; echo two; sleep 0.3; exit 0",
+			every:  50 * time.Millisecond,
+			want:   []string{"createActivity", "start", "update", "end"},
+		},
+		// The create is under way when the command exits: the card of this
+		// run's own that it may have made is deleted, never started.
+		"create cut short": {
+			delay:  map[string]time.Duration{"createActivity": 2 * time.Second},
+			script: "exit 0",
+			want:   []string{"createActivity", "deleteActivity"},
+		},
+		// The create lands after the command exited: no start, and the
+		// card is deleted, or on a --slug ended, as an earlier run's may
+		// still show.
+		"exited before the start": {
+			delay:  map[string]time.Duration{"createActivity": 300 * time.Millisecond},
+			deaf:   true,
+			script: "exit 0",
+			want:   []string{"createActivity", "deleteActivity"},
+		},
+		"exited before the start, --slug": {
+			delay:  map[string]time.Duration{"createActivity": 300 * time.Millisecond},
+			deaf:   true,
+			slug:   "nightly",
+			script: "exit 0",
+			want:   []string{"createActivity", "end"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := &fakeAPI{delay: tc.delay, deaf: tc.deaf}
+			var exitedAt time.Time
+			r := runWith(t, f, Options{Slug: tc.slug, Every: tc.every}, func(r *Runner) {
+				r.afterExit = func() { exitedAt = time.Now() }
+			}, "sh", "-c", tc.script)
+			took := time.Since(exitedAt)
+			if got := f.kinds(); strings.Join(got, " ") != strings.Join(tc.want, " ") {
+				t.Errorf("calls %v, want %v", got, tc.want)
+			}
+			if r.stderr.String() != "" {
+				t.Errorf("stderr %q", r.stderr)
+			}
+			if took > 3*time.Second {
+				t.Errorf("returned %s after the command exited", took)
+			}
+		})
 	}
 }
 
