@@ -225,7 +225,7 @@ func (a *App) agentRunner(opts agent.Options, logger *log.Logger) *agent.Runner 
 		return send(ctx, op, params, query, sealed)
 	}
 	panes := pane.System{Getenv: a.Getenv}
-	r := &agent.Runner{Call: call, Idle: agent.SystemIdle(), Log: logger, Opts: opts, Pane: func() pane.Pane {
+	r := &agent.Runner{Call: call, Idle: agent.SystemIdle(), HoldIdle: agent.SystemHoldIdle(), Log: logger, Opts: opts, Pane: func() pane.Pane {
 		p, _ := panes.Detect()
 		return p
 	}}

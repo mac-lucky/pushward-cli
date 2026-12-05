@@ -38,3 +38,35 @@ func TestTTYIdle(t *testing.T) {
 		t.Error("a terminal that is not there has an idle time")
 	}
 }
+
+// Keys the hook typed move the access time; keepAtime puts it back and
+// leaves the modification time output set meanwhile.
+func TestKeepAtime(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pts")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	before := now.Add(-10 * time.Minute)
+	if err := os.Chtimes(path, before, before); err != nil {
+		t.Fatal(err)
+	}
+	release := keepAtime(path)
+	written := now.Add(-time.Second)
+	if err := os.Chtimes(path, now, written); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if got, err := ttyIdle(path, now); err != nil || got < 10*time.Minute-time.Second || got > 10*time.Minute+time.Second {
+		t.Errorf("idle %s, %v; want 10m", got, err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.ModTime().Equal(written) {
+		t.Errorf("modification time %v, want %v", info.ModTime(), written)
+	}
+	// A terminal that is not there is left alone.
+	keepAtime(filepath.Join(t.TempDir(), "gone"))()
+}

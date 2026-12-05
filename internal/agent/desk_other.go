@@ -7,3 +7,6 @@ package agent
 // shortcut: the BSDs could read the terminal the way Linux does, through
 // their own process table; add it when someone runs the hooks there.
 func SystemIdle() Idler { return nil }
+
+// SystemHoldIdle is nil here, where there is no idle time to keep.
+func SystemHoldIdle() IdleHold { return nil }

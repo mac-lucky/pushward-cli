@@ -110,6 +110,10 @@ type Runner struct {
 	// Idle reads the time since the last input at this computer; nil where
 	// there is no way to read it, which counts as away.
 	Idle Idler
+	// HoldIdle, when set, is taken before the hook types an answer into the
+	// agent's terminal, where Idle would read the keys as the user's; nil
+	// where typing there does not move the idle time.
+	HoldIdle IdleHold
 	// Log receives ids and statuses; nil logs nothing.
 	Log  *log.Logger
 	Opts Options

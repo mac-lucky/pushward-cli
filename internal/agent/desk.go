@@ -21,6 +21,12 @@ import (
 // read a key.
 type Idler func(ctx context.Context) (time.Duration, error)
 
+// IdleHold notes the idle time of the agent's terminal before the hook types
+// into it, and the function it returns puts it back once the keys are in:
+// they are the hook's, not the user's. A key the user pressed meanwhile is
+// lost with them, which at worst sends the next prompt to the phone.
+type IdleHold func(ctx context.Context) (release func())
+
 // ErrNoTerminal is what an Idler returns when the agent runs with no
 // terminal, as a `claude -p` under cron does on Linux: the user counts as
 // away.
@@ -122,8 +128,8 @@ func terminalOf(proc string, pid int, getenv func(string) string) (string, error
 
 // controllingTTY is the controlling terminal of pid or, when it has none, of
 // the first process above it that has one; "" when none does. proc reads one
-// process: its parent's pid and its terminal as ps names it (ttys003, or ??
-// for none).
+// process: its parent's pid and its terminal as ps names it (ttys003, or ""
+// or ?? for none).
 func controllingTTY(ctx context.Context, pid int, proc func(context.Context, int) (int, string, error)) string {
 	// Bounded, in case a broken process table loops.
 	for range 16 {
@@ -140,16 +146,6 @@ func controllingTTY(ctx context.Context, pid int, proc func(context.Context, int
 		pid = ppid
 	}
 	return ""
-}
-
-// parsePS reads what `ps -o ppid=,tty= -p <pid>` prints.
-func parsePS(out []byte) (int, string, error) {
-	f := strings.Fields(string(out))
-	if len(f) != 2 {
-		return 0, "", errors.New("no ppid and tty in what ps printed")
-	}
-	ppid, err := strconv.Atoi(f[0])
-	return ppid, f[1], err
 }
 
 // isTerminal reports whether a device path is a terminal: /dev/pts/N or

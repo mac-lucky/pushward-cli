@@ -111,24 +111,6 @@ func TestControllingTTY(t *testing.T) {
 	}
 }
 
-func TestParsePS(t *testing.T) {
-	for out, want := range map[string]string{
-		" 2815 ttys011 \n": "2815 ttys011",
-		"38410 ??\n":       "38410 ??",
-		"":                 "error",
-		"x ttys001":        "error",
-	} {
-		ppid, tty, err := parsePS([]byte(out))
-		got := fmt.Sprintf("%d %s", ppid, tty)
-		if err != nil {
-			got = "error"
-		}
-		if got != want {
-			t.Errorf("parsePS(%q) = %s, want %s", out, got, want)
-		}
-	}
-}
-
 // GetLastInputInfo's tick count wraps every 49.7 days; the difference does
 // not.
 func TestSinceTick(t *testing.T) {

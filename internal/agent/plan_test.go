@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -228,6 +229,167 @@ func TestPlanReviewPaneLost(t *testing.T) {
 		t.Errorf("ended %v, keys %q", f.ended(), p.Keys())
 	}
 	assertPlanNotice(t, f)
+}
+
+// A revised plan drawn with the same dialog is not the plan the phone asked
+// about: an answer for the first one types nothing into it, and the watch on
+// the pane takes the card back.
+func TestPlanReviewRevisedPlan(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		answer time.Duration
+		notice bool
+	}{
+		// The answer comes before the watch reads the pane twice.
+		{"answered first", 3 * time.Second, true},
+		{"watched first", 20 * time.Second, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFakeAPI()
+			f.cardAnswer = answerCard("p1", c.answer)
+			p := panetest.Default()
+			planHook(t, planRunner(f, away(), p), func() {
+				time.Sleep(2500 * time.Millisecond)
+				p.SetPlan("Create an empty file plan2.txt (touch plan2.txt).")
+			})
+			if got := p.Keys(); len(got) != 0 {
+				t.Errorf("keys %q", got)
+			}
+			if c.notice {
+				assertPlanNotice(t, f)
+				return
+			}
+			if !f.ended() {
+				t.Error("the card was left up")
+			}
+			if n := f.notices(); len(n) != 0 {
+				t.Errorf("notices %+v", n)
+			}
+		})
+	}
+}
+
+// The plan answered in the terminal a moment before the phone's answer
+// comes, before the watch on the pane saw it go: nothing is typed and
+// nothing is sent.
+func TestPlanReviewAnsweredInTheTerminalAsThePhoneAnswers(t *testing.T) {
+	f := newFakeAPI()
+	f.cardAnswer = answerCard("p1", 5*time.Second)
+	p := panetest.Default()
+	r, logs := newRunner(f, away())
+	r.Getenv = func(string) string { return "" }
+	r.Pane = func() pane.Pane { return p }
+	planHook(t, r, func() {
+		time.Sleep(4500 * time.Millisecond)
+		p.Close()
+	})
+	if got := p.Keys(); len(got) != 0 {
+		t.Errorf("keys %q", got)
+	}
+	if n := f.notices(); len(n) != 0 {
+		t.Errorf("notices %+v", n)
+	}
+	if !strings.Contains(logs.String(), "answered in the terminal first, nothing typed") {
+		t.Errorf("log:\n%s", logs)
+	}
+}
+
+// keyedPane is a pane whose terminal records when it last read a key, as a
+// terminal's access time does: every key and paste typed into it moves it.
+type keyedPane struct {
+	*panetest.Pane
+	mu    sync.Mutex
+	input time.Time
+}
+
+func (p *keyedPane) Key(ctx context.Context, key string) error {
+	p.touch()
+	return p.Pane.Key(ctx, key)
+}
+
+func (p *keyedPane) Paste(ctx context.Context, text string) error {
+	p.touch()
+	return p.Pane.Paste(ctx, text)
+}
+
+func (p *keyedPane) touch() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.input = time.Now()
+}
+
+// idle reads the terminal; never used, it was used long ago.
+func (p *keyedPane) idle(context.Context) (time.Duration, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.input.IsZero() {
+		return time.Hour, nil
+	}
+	return time.Since(p.input), nil
+}
+
+func (p *keyedPane) hold(context.Context) func() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	was := p.input
+	return func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.input = was
+	}
+}
+
+// Where the desk check reads the agent's terminal (Linux, a Mac over SSH),
+// the keys typed from the phone are not the user back at the desk: the next
+// prompt still goes to the phone.
+func TestPlanReviewTypingLeavesTheUserAway(t *testing.T) {
+	f := newFakeAPI()
+	f.notifAnswer = func(int, map[string]any) (string, string, time.Duration) {
+		return "other", "Name it plan2.txt", 10 * time.Second
+	}
+	o := DefaultOptions()
+	o.Via = "notification"
+	p := &keyedPane{Pane: panetest.Default()}
+	r := planRunner(f, o, p)
+	r.Idle, r.HoldIdle = p.idle, p.hold
+	synctest.Test(t, func(t *testing.T) {
+		r.Hook(context.Background(), Claude, strings.NewReader(planInput))
+		if got := p.Keys(); len(got) != 3 {
+			t.Fatalf("keys %q", got)
+		}
+		time.Sleep(40 * time.Second)
+		if r.atDesk(context.Background()) {
+			t.Error("the answer typed from the phone counts as the user at the desk")
+		}
+	})
+}
+
+// Every row that goes ahead with the plan asks for the phone to be
+// unlocked, whatever its words; the feedback row and a row that says no do
+// not.
+func TestPlanRoundUnlock(t *testing.T) {
+	for _, c := range []struct {
+		labels   []string
+		feedback int
+		want     []bool
+	}{
+		{[]string{"Yes, and use auto mode", "Yes, manually approve edits", "Tell Claude what to change"}, 2, []bool{true, true, false}},
+		{[]string{"Approve and use auto mode", "Go ahead, approving edits", "No, keep planning"}, -1, []bool{true, true, false}},
+		{[]string{"Yes", "Nothing to change, go ahead", "No"}, -1, []bool{true, true, false}},
+	} {
+		d := pane.Dialog{Feedback: c.feedback}
+		for i, l := range c.labels {
+			d.Choices = append(d.Choices, pane.Choice{Key: strconv.Itoa(i + 1), Label: l})
+		}
+		rd := planRound("# A plan", d)
+		var got []bool
+		for _, o := range rd.options {
+			got = append(got, o.unlock)
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%q: unlock %v, want %v", c.labels, got, c.want)
+		}
+	}
 }
 
 // assertPlanNotice checks the plan got the notice it gets without a pane,

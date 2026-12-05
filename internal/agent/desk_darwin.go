@@ -6,9 +6,10 @@ import (
 	"context"
 	"os"
 	"os/exec"
-	"strconv"
 	"sync"
 	"time"
+
+	"github.com/mac-lucky/pushward-cli/internal/pane"
 )
 
 // SystemIdle reads the Mac's idle time. macOS keeps the time since the last
@@ -42,11 +43,23 @@ func SystemIdle() Idler {
 	}
 }
 
+// SystemHoldIdle is nil on the Mac's own keyboard, which keys typed into a
+// terminal do not touch. Over SSH, where the agent's terminal is read, it
+// keeps that terminal's access time.
+func SystemHoldIdle() IdleHold {
+	if os.Getenv("SSH_CONNECTION") == "" {
+		return nil
+	}
+	return func(ctx context.Context) func() {
+		if tty := controllingTTY(ctx, os.Getppid(), psProc); tty != "" {
+			return keepAtime(tty)
+		}
+		return func() {}
+	}
+}
+
 // psProc reads one process's parent and terminal with ps.
 func psProc(ctx context.Context, pid int) (int, string, error) {
-	out, err := exec.CommandContext(ctx, "/bin/ps", "-o", "ppid=,tty=", "-p", strconv.Itoa(pid)).Output() // #nosec G204 -- a pid
-	if err != nil {
-		return 0, "", err
-	}
-	return parsePS(out)
+	p, err := pane.ReadProc(ctx, pid)
+	return p.PPID, p.TTY, err
 }

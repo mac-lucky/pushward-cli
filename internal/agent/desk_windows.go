@@ -10,6 +10,10 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// SystemHoldIdle is nil on Windows: keys typed into a terminal are not
+// input GetLastInputInfo sees, and there is no pane to type into there.
+func SystemHoldIdle() IdleHold { return nil }
+
 var procGetLastInputInfo = windows.NewLazySystemDLL("user32.dll").NewProc("GetLastInputInfo")
 
 // SystemIdle reads how long Windows has had no key press or mouse input.

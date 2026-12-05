@@ -18,3 +18,15 @@ func SystemIdle() Idler {
 		return ttyIdle(tty, time.Now())
 	}
 }
+
+// SystemHoldIdle keeps the access time of the agent's terminal, which reading
+// the keys the hook types sets.
+func SystemHoldIdle() IdleHold {
+	return func(context.Context) func() {
+		tty, err := terminalOf("/proc", os.Getppid(), os.Getenv)
+		if err != nil {
+			return func() {}
+		}
+		return keepAtime(tty)
+	}
+}

@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/mac-lucky/pushward-cli/internal/pane"
 )
@@ -92,7 +93,10 @@ func (r *Runner) planReview(ctx context.Context, in Input) bool {
 	switch {
 	case out == answered:
 		row, text := planChoice(asked, replies[0])
-		switch err := pane.Answer(ctx, p, asked, seen, row, text); {
+		keys := &typing{Host: p, hold: r.HoldIdle}
+		err := pane.Answer(ctx, keys, asked, seen, row, text)
+		keys.done()
+		switch {
 		case err == nil:
 			r.logf("%s: plan: typed the answer into the dialog", slug)
 			r.answerDialog(dialog)
@@ -117,6 +121,39 @@ func (r *Runner) planReview(ctx context.Context, in Input) bool {
 		r.leftNotice(ctx, in, dialog, "", planWaiting)
 	}
 	return true
+}
+
+// typing is the pane as the answer is typed into it. From the first key it
+// holds the idle time of the agent's terminal, where Claude Code reads the
+// keys as a person's: an answer from the phone must not count as the user
+// back at the desk for the prompts that follow.
+type typing struct {
+	pane.Host
+	hold    IdleHold
+	release func()
+}
+
+func (t *typing) Key(ctx context.Context, key string) error {
+	t.start(ctx)
+	return t.Host.Key(ctx, key)
+}
+
+func (t *typing) Paste(ctx context.Context, text string) error {
+	t.start(ctx)
+	return t.Host.Paste(ctx, text)
+}
+
+func (t *typing) start(ctx context.Context) {
+	if t.hold != nil && t.release == nil {
+		t.release = t.hold(ctx)
+	}
+}
+
+// done puts the idle time back once the keys are in.
+func (t *typing) done() {
+	if t.release != nil {
+		t.release()
+	}
 }
 
 // paneFailure names why an answer could not be typed, for the log.
@@ -190,9 +227,11 @@ func (r *Runner) watchPlan(ctx context.Context, slug string, p pane.Host, asked 
 }
 
 // planRound asks the plan dialog's choices in its own words. Going ahead
-// with the plan lets the agent work, so like Allow it asks for the phone to
-// be unlocked. The row that takes feedback is a button on the card, which
-// sends none, and in the notification the action that takes typed text.
+// with the plan lets the agent work, so like Allow every row asks for the
+// phone to be unlocked, but the one that takes feedback and one that says
+// no, which keep it planning. The feedback row is a button on the card,
+// which sends none, and in the notification the action that takes typed
+// text.
 func planRound(plan string, d pane.Dialog) round {
 	state, body := planSummary(plan)
 	rd := round{question: state, title: Claude.Name() + " has a plan", body: body}
@@ -205,9 +244,7 @@ func planRound(plan string, d pane.Dialog) round {
 		if len(d.Choices) >= 3 {
 			o.icon = fmt.Sprintf("mdi:numeric-%d-circle", i+1)
 		}
-		if i != d.Feedback && strings.HasPrefix(strings.ToLower(label), "yes") {
-			o.unlock = true
-		}
+		o.unlock = i != d.Feedback && !refuses(label)
 		rd.options = append(rd.options, o)
 	}
 	if d.Feedback >= 0 {
@@ -217,6 +254,12 @@ func planRound(plan string, d pane.Dialog) round {
 		rd.otherHint = "What should change"
 	}
 	return rd
+}
+
+// refuses reports whether a label starts with the word no.
+func refuses(label string) bool {
+	rest, ok := strings.CutPrefix(strings.ToLower(label), "no")
+	return ok && (rest == "" || !unicode.IsLetter([]rune(rest)[0]))
 }
 
 // planChoice is the row a reply picks, and the feedback typed with it.
