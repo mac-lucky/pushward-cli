@@ -7,11 +7,11 @@ import (
 	"errors"
 	"io"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf8"
+
+	"github.com/mac-lucky/pushward-cli/internal/cardtext"
 )
 
 // maxInput bounds what a hook reads from stdin. A Write tool call carries
@@ -94,120 +94,13 @@ func canonical(raw json.RawMessage) string {
 	return string(b)
 }
 
-// cut shortens s to at most n runes, ending in "..." when it had to cut.
-func cut(s string, n int) string {
-	if utf8.RuneCountInString(s) <= n {
-		return s
-	}
-	r := []rune(s)
-	if n <= 3 {
-		return string(r[:n])
-	}
-	return string(r[:n-3]) + "..."
-}
-
-// cutMiddle shortens s to at most n runes by taking out its middle, about a
-// third of the room going to the end, so the tail of a command (a `| sh`,
-// say) still shows next to Allow.
-func cutMiddle(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
-		return s
-	}
-	if n <= 3 {
-		return string(r[:n])
-	}
-	tail := (n - 3) / 3
-	return string(r[:n-3-tail]) + "..." + string(r[len(r)-tail:])
-}
-
-const masked = "***"
-
+// The text helpers live in cardtext, which pushward run shares.
 var (
-	// Tokens known by their prefix, whole. A console session (hls_) is
-	// base62 only, which ffmpeg's -hls_segment_filename and the like are not.
-	prefixedToken = regexp.MustCompile(`\b(?:(?:hlk_|hla_|hlw_|ghp_|gho_|ghs_|github_pat_|sk-|xoxb-|xoxp-|AKIA)[A-Za-z0-9_-]{8,}|hls_[A-Za-z0-9]{20,})`)
-	// Bearer or Basic and its credentials.
-	authScheme = regexp.MustCompile(`(?i)\b(bearer|basic)(\s+)([A-Za-z0-9._~+/=-]{8,})`)
-	// An Authorization header with any scheme (Token, Bot, Digest...): the
-	// scheme stays, what follows it goes.
-	authHeader = regexp.MustCompile(`(?i)(authorization["']?\s*[:=]\s*["']?)((?:[A-Za-z][A-Za-z0-9_-]*\s+)?)([^\s"']+)`)
-	// The password of scheme://user:pass@host.
-	urlPassword = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://[^\s:/@]*:)[^\s@/]+@`)
-	// NAME=value, name: value, "name": "value", --name=value.
-	namedValue = regexp.MustCompile(`(?i)([A-Za-z0-9_-]*(?:token|secret|password|passwd|api_key|api-key|apikey|auth)[A-Za-z0-9_-]*)(["']?\s*[:=]\s*)("(?:[^"\\]|\\.)*"|"[^"]*"|'[^']*'|[^\s"',;&|)}\]]+)`)
-	// --name value; the dash starts a word, so multi-token is not a flag.
-	flagValue = regexp.MustCompile(`(?i)\B(--?[A-Za-z0-9_-]*(?:token|secret|password|passwd|api_key|api-key|apikey|auth)[A-Za-z0-9_-]*)(\s+)("(?:[^"\\]|\\.)*"|"[^"]*"|'[^']*'|[^\s"'<>|&;-][^\s"'<>|&;]*)`)
-	// aws configure set aws_secret_access_key <value>: the name is a bare
-	// word, and the value has a key's alphabet and length, not a path's.
-	awsPair = regexp.MustCompile(`(?i)\b(aws_secret_access_key|aws_session_token)(\s+)("[A-Za-z0-9/+=]{16,}"|'[A-Za-z0-9/+=]{16,}'|[A-Za-z0-9/+=]{16,})`)
-	// What follows the colon of curl's -u or --user, up to the end of
-	// that command; docker run -u with a uid and gid is not curl's.
-	userPassword = regexp.MustCompile(`\b((?:curl|wget)\b[^|;&\n]*?\s(?:-u\s*|--user(?:\s+|=))["']?[^\s:"']*:)([^\s"'$;&|<>()\x60][^\s"';&|<>()\x60]*)`)
-	// The body of a PEM private key: base64 lines (or a literal \n between
-	// them) to its END line or, cut short, the base64 runs that follow.
-	// Anything else in between, a command say, stops it and stays readable.
-	pemKey = regexp.MustCompile(`(-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----)(?:(?:[A-Za-z0-9+/=\s]|\\n)*?(-----END [A-Z0-9 ]*PRIVATE KEY-----)|(?:\s|\\n)*[A-Za-z0-9+/=]{16,}(?:(?:\s|\\n)+[A-Za-z0-9+/=]{16,})*)`)
-	// author, authors, authorship and authority are names, not credentials.
-	authorWord = regexp.MustCompile(`(?i)author(?:s|ship|ity|ities)?(?:[^a-z]|$)`)
-	secretWord = regexp.MustCompile(`(?i)token|secret|password|passwd|api_key|api-key|apikey|auth`)
+	cut         = cardtext.Cut
+	cutMiddle   = cardtext.CutMiddle
+	oneLine     = cardtext.OneLine
+	maskSecrets = cardtext.Mask
 )
-
-// maskSecrets replaces the values that look like credentials in text bound
-// for the card or a notification with ***. It is a net for the obvious ones,
-// not a guarantee.
-func maskSecrets(s string) string {
-	s = pemKey.ReplaceAllString(s, "${1}\n"+masked+"\n${2}")
-	s = prefixedToken.ReplaceAllString(s, masked)
-	s = authScheme.ReplaceAllStringFunc(s, func(m string) string {
-		p := authScheme.FindStringSubmatch(m)
-		if !credentialLike(p[3]) {
-			return m
-		}
-		return p[1] + p[2] + masked
-	})
-	s = urlPassword.ReplaceAllString(s, "${1}"+masked+"@")
-	s = userPassword.ReplaceAllString(s, "${1}"+masked)
-	s = authHeader.ReplaceAllStringFunc(s, func(m string) string {
-		p := authHeader.FindStringSubmatch(m)
-		if strings.HasPrefix(p[3], masked) {
-			return m
-		}
-		return p[1] + p[2] + masked
-	})
-	for _, re := range []*regexp.Regexp{namedValue, flagValue, awsPair} {
-		s = re.ReplaceAllStringFunc(s, func(m string) string {
-			p := re.FindStringSubmatch(m)
-			name, sep, value := p[1], p[2], p[3]
-			quote := ""
-			if len(value) >= 2 && (value[0] == '"' || value[0] == '\'') {
-				quote, value = value[:1], value[1:len(value)-1]
-			}
-			switch {
-			case !secretWord.MatchString(authorWord.ReplaceAllString(name, "")),
-				value == "", strings.HasPrefix(value, masked),
-				// An Authorization header, masked above.
-				re == namedValue && strings.HasSuffix(strings.ToLower(name), "authorization"),
-				// A scheme whose credentials were masked above.
-				strings.EqualFold(value, "bearer"), strings.EqualFold(value, "basic"):
-				return m
-			}
-			return name + sep + quote + masked + quote
-		})
-	}
-	return s
-}
-
-// credentialLike tells credentials after Bearer or Basic from words: they
-// have a digit or a symbol, or a capital past the first letter.
-func credentialLike(s string) bool {
-	return strings.ContainsAny(s, "0123456789+/=._~-") || strings.ToLower(s[1:]) != s[1:]
-}
-
-// oneLine collapses every run of whitespace, newlines included, to a space.
-func oneLine(s string) string {
-	return strings.Join(strings.Fields(s), " ")
-}
 
 // detail is one label/value row of an approval card.
 type detail struct {
