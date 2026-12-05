@@ -12,7 +12,7 @@ import (
 type Proc struct {
 	PID, PPID int
 	// PGID is the process's group, and TPGID the foreground group of its
-	// controlling terminal.
+	// controlling terminal, 0 or less for none.
 	PGID, TPGID int
 	// TTY is its controlling terminal as ps names it (ttys003), "" for none.
 	TTY string
@@ -20,6 +20,10 @@ type Proc struct {
 
 // ProcReader reads one process.
 type ProcReader func(ctx context.Context, pid int) (Proc, error)
+
+// ReadProc reads one process from this system's process table: with ps on
+// macOS, from /proc on Linux, where TTY stays empty.
+func ReadProc(ctx context.Context, pid int) (Proc, error) { return systemProc(ctx, pid) }
 
 // parsePS reads what `ps -o ppid=,pgid=,tpgid=,tty= -p <pid>` prints.
 func parsePS(pid int, out []byte) (Proc, error) {

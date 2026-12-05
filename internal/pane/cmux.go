@@ -8,6 +8,7 @@ package pane
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -85,11 +86,11 @@ func (p *cmuxPane) call(ctx context.Context, method string, params, out any) err
 	}
 	payload = append(append(payload, req...), '\n')
 	if _, err := conn.Write(payload); err != nil {
-		return fmt.Errorf("cmux %s: %w", method, firstErr(ctx.Err(), err))
+		return fmt.Errorf("cmux %s: %w", method, cmp.Or(ctx.Err(), err))
 	}
 	result, err := cmuxReply(bufio.NewReader(conn), method)
 	if err != nil {
-		return firstErr(ctx.Err(), err)
+		return cmp.Or(ctx.Err(), err)
 	}
 	if out == nil || len(result) == 0 || string(result) == "null" {
 		return nil
@@ -124,19 +125,10 @@ func cmuxReply(r *bufio.Reader, method string) (json.RawMessage, error) {
 			return nil, fmt.Errorf("cmux %s: a reply that is not JSON", method)
 		}
 		if reply.OK != nil && !*reply.OK {
-			return nil, fmt.Errorf("cmux %s: %s", method, firstNonEmpty(reply.Error.Code, "error"))
+			return nil, fmt.Errorf("cmux %s: %s", method, cmp.Or(reply.Error.Code, "error"))
 		}
 		return reply.Result, nil
 	}
-}
-
-func firstNonEmpty(s ...string) string {
-	for _, v := range s {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
 }
 
 // requestID is a random version 4 UUID.
@@ -183,10 +175,10 @@ func (t cmuxTop) tty(id string) string {
 }
 
 // Verify reads the surface's terminal from system.top, without its process
-// tree, which can take seconds on a busy Mac. The hook's nearest parent with
-// a controlling terminal, Claude Code itself, must have the surface's
-// terminal and be in its foreground group: under tmux it has tmux's terminal,
-// and over ssh it runs on another computer.
+// tree, which can take seconds on a busy Mac. The hook's agent must have the
+// surface's terminal and be in its foreground group: under tmux it has
+// tmux's terminal, over ssh it runs on another computer, and while another
+// job of its shell holds the terminal its group is not the foreground.
 func (p *cmuxPane) Verify(ctx context.Context) error {
 	var top cmuxTop
 	if err := p.call(ctx, "system.top", map[string]any{"all_windows": true, "include_processes": false}, &top); err != nil {
@@ -196,26 +188,14 @@ func (p *cmuxPane) Verify(ctx context.Context) error {
 	if tty == "" {
 		return errors.New("cmux lists no terminal for the surface")
 	}
-	parents, err := p.sys.parents(ctx)
+	agent, err := p.sys.agent(ctx)
 	if err != nil {
 		return err
 	}
-	return foregroundOn(tty, parents)
-}
-
-// foregroundOn checks that the first of the hook's parents with a
-// controlling terminal has tty, in its foreground group.
-func foregroundOn(tty string, parents []Proc) error {
-	for _, h := range parents {
-		if h.TTY == "" {
-			continue
-		}
-		if sameTTY(h.TTY, tty) && h.PGID > 0 && h.PGID == h.TPGID {
-			return nil
-		}
-		break
+	if !sameTTY(agent.TTY, tty) || agent.PGID != agent.TPGID {
+		return errNotAgent
 	}
-	return errNotAgent
+	return nil
 }
 
 func (p *cmuxPane) Read(ctx context.Context) (string, error) {

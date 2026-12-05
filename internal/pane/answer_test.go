@@ -14,7 +14,7 @@ import (
 	"github.com/mac-lucky/pushward-cli/internal/pane/panetest"
 )
 
-var testPlan = pane.Plan{Text: "Create an empty file plan.txt (touch plan.txt).", File: panetest.PlanFile}
+var testPlan = pane.Plan{Text: panetest.PlanText, File: panetest.PlanFile}
 
 // waitPlan reads the dialog off p as the hook does.
 func waitPlan(t *testing.T, p *panetest.Pane) (pane.Dialog, time.Time) {
@@ -151,6 +151,8 @@ func TestAnswerRereadsBeforeTheFirstKey(t *testing.T) {
 	}{
 		{"gone", (*panetest.Pane).Close, pane.ErrGone},
 		{"changed", func(p *panetest.Pane) { p.Show(string(bash)) }, pane.ErrChanged},
+		// The same dialog under a revised plan is another dialog.
+		{"revised plan", func(p *panetest.Pane) { p.SetPlan("Create an empty file plan2.txt (touch plan2.txt).") }, pane.ErrChanged},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -207,6 +209,26 @@ func TestAnswerReportsAKeyThatDidNotLand(t *testing.T) {
 			t.Errorf("keys %q", got)
 		}
 	})
+}
+
+// A revised plan's dialog reads as the dialog asked by none of the rereads:
+// the watch on the pane and the check before each key.
+func TestShowingTellsARevisedPlanApart(t *testing.T) {
+	ctx := context.Background()
+	for _, plan := range []pane.Plan{testPlan, {File: panetest.PlanFile}} {
+		p := panetest.Default()
+		d, _, err := pane.WaitPlan(ctx, p, plan, time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := pane.Showing(ctx, p, d); !ok || err != nil {
+			t.Fatalf("plan %q: not showing the dialog asked (%v)", plan.Text, err)
+		}
+		p.SetPlan("Create an empty file plan2.txt (touch plan2.txt).")
+		if ok, _ := pane.Showing(ctx, p, d); ok {
+			t.Errorf("plan %q: a revised plan passed for the one asked", plan.Text)
+		}
+	}
 }
 
 // WaitPlan reads until the dialog is drawn, and gives up after its time.

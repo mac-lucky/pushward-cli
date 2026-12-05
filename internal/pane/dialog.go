@@ -29,6 +29,11 @@ type Dialog struct {
 	Caret int
 	// Feedback is the row that takes typed feedback, -1 for none.
 	Feedback int
+
+	// above is the text drawn above the rows, letters and digits only, and
+	// mark the part of it a later read must still show to be this dialog:
+	// the end of the plan it was read for.
+	above, mark string
 }
 
 // Plan is what the hook knows of the plan: the ExitPlanMode tool input.
@@ -95,8 +100,21 @@ func scanDialog(lines []string) (Dialog, int, int, bool) {
 	if len(run) < 2 || caret < 0 {
 		return Dialog{}, 0, 0, false
 	}
-	d := Dialog{Question: question(lines, first), Choices: run, Caret: caret, Feedback: -1}
+	d := Dialog{Question: question(lines, first), Choices: run, Caret: caret, Feedback: -1, above: alnum(textAbove(lines, first))}
 	return d, first, last, true
+}
+
+// textAbove is what the dialog draws above its first row: as far up as
+// aboveLines, and no further than the agent's own output.
+func textAbove(lines []string, first int) string {
+	top := max(0, first-aboveLines)
+	for i := first - 1; i >= top; i-- {
+		if agentLine.MatchString(lines[i]) {
+			top = i + 1
+			break
+		}
+	}
+	return strings.Join(lines[top:first], "\n")
 }
 
 // question is the paragraph right above the first row, as one line.
@@ -129,20 +147,23 @@ func ReadPlan(screen string, plan Plan) (Dialog, bool) {
 	if !ok || !planRows(d.Choices) {
 		return Dialog{}, false
 	}
-	top := max(0, first-aboveLines)
-	for i := first - 1; i >= top; i-- {
-		if agentLine.MatchString(lines[i]) {
-			top = i + 1
-			break
-		}
-	}
-	above := strings.Join(lines[top:first], "\n")
+	above := textAbove(lines, first)
 	below := strings.Join(lines[last+1:min(len(lines), last+1+belowLines)], "\n")
-	if !planFileShown(below, plan.File) && !planEndShown(above, plan.Text) && !strings.Contains(strings.ToLower(above+" "+d.Question), "plan") {
+	end := planEnd(plan.Text)
+	endShown := end != "" && strings.Contains(d.above, end)
+	if !planFileShown(below, plan.File) && !endShown && !strings.Contains(strings.ToLower(above+" "+d.Question), "plan") {
 		return Dialog{}, false
 	}
 	if l := strings.ToLower(d.Choices[len(d.Choices)-1].Label); !strings.HasPrefix(l, "yes") && !strings.HasPrefix(l, "no") {
 		d.Feedback = len(d.Choices) - 1
+	}
+	// Every plan dialog has the same words and rows, so a revised plan's
+	// would pass for this one: the plan's own end, or failing that the end
+	// of what is drawn above the rows, tells them apart.
+	d.mark = end
+	if !endShown {
+		r := []rune(d.above)
+		d.mark = string(r[max(0, len(r)-markLen):])
 	}
 	return d, true
 }
@@ -171,20 +192,22 @@ func planFileShown(text, file string) bool {
 	return len(name) >= 8 && strings.Contains(alnum(text), name)
 }
 
-// planEndShown reports whether the plan's last line of any length (a code
-// fence or a table rule has none) is in text, its end at least, as markdown
-// is drawn: its marks gone, wrapped anywhere.
-func planEndShown(text, plan string) bool {
+// planEnd is the end of the plan's last line of any length (a code fence or
+// a table rule has none) as markdown is drawn, letters and digits only, so
+// it is found however the line was wrapped; "" for none.
+func planEnd(plan string) string {
 	lines := strings.Split(plan, "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
-		end := []rune(alnum(lines[i]))
-		if len(end) < 8 {
-			continue
+		if end := []rune(alnum(lines[i])); len(end) >= 8 {
+			return string(end[max(0, len(end)-40):])
 		}
-		return strings.Contains(alnum(text), string(end[max(0, len(end)-40):]))
 	}
-	return false
+	return ""
 }
+
+// markLen is how much of the end of the text above the rows marks a plan
+// whose own end is not drawn there.
+const markLen = 80
 
 // alnum is s with only its letters and digits.
 func alnum(s string) string {
@@ -200,10 +223,13 @@ func alnum(s string) string {
 func squash(s string) string { return strings.Join(strings.Fields(s), "") }
 
 // Same reports whether d is still the dialog that asked was: the same
-// question and rows. The feedback row's label is left out, since typing into
-// it changes it, and so is the caret.
+// question and rows, below the same plan. The feedback row's label is left
+// out, since typing into it changes it, and so is the caret.
 func (d Dialog) Same(asked Dialog) bool {
 	if squash(d.Question) != squash(asked.Question) || len(d.Choices) != len(asked.Choices) {
+		return false
+	}
+	if !strings.Contains(d.above, asked.mark) {
 		return false
 	}
 	for i, c := range d.Choices {

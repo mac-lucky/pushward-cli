@@ -165,14 +165,24 @@ func TestRexVerify(t *testing.T) {
 		{name: "claude in the foreground", pid: 500, fg: 200, anc: []int{150, 100}, ok: true},
 		// Claude Code runs the hook with no shell between.
 		{name: "hook under claude", pid: 400, fg: 200, anc: []int{150, 100}, ok: true},
+		// The hook's shell in Claude's own group, on its terminal.
+		{name: "shell in claude's group", pid: 500, fg: 200, anc: []int{150, 100}, ok: true, table: func(ps procs) {
+			ps[400] = Proc{PPID: 200, PGID: 200, TPGID: 200, TTY: "ttys004"}
+		}},
 		// Claude started a program that holds the foreground.
 		{name: "a program claude started", pid: 500, fg: 300, anc: []int{200, 150, 100}, ok: true},
 		{name: "unrelated foreground", pid: 500, fg: 900, anc: []int{901, 100}},
+		// Another job of the shell Claude runs in holds the terminal: the
+		// shell is the hook's grandparent and the foreground's parent, but
+		// it is not the agent.
+		{name: "a job beside claude", pid: 400, fg: 250, anc: []int{150, 100}, table: func(ps procs) {
+			ps[200] = Proc{PPID: 150, PGID: 200, TPGID: 250, TTY: "ttys004"}
+		}},
 		// Claude in tmux in the pane: the pane's foreground is tmux's
 		// client; Claude descends from tmux's server.
 		{name: "tmux in between", pid: 500, fg: 800, anc: []int{150, 100}, table: func(ps procs) {
-			ps[200] = Proc{PPID: 210, TTY: "ttys009"}
-			ps[210] = Proc{PPID: 220}
+			ps[200] = Proc{PPID: 210, PGID: 200, TPGID: 200, TTY: "ttys009"}
+			ps[210] = Proc{PPID: 220, PGID: 210}
 			ps[220] = Proc{PPID: 1}
 		}},
 		// A wrapper between the shell and the hook puts Claude out of reach.
@@ -316,6 +326,7 @@ func TestCmuxVerify(t *testing.T) {
 	for _, c := range []struct {
 		name  string
 		table func(procs)
+		pid   int
 		ok    bool
 	}{
 		{name: "claude in the foreground", ok: true},
@@ -327,13 +338,24 @@ func TestCmuxVerify(t *testing.T) {
 		{name: "another surface", table: func(ps procs) { ps[200] = Proc{PPID: 150, PGID: 200, TPGID: 200, TTY: "ttys002"} }},
 		// Nothing with a terminal: a Claude with no terminal of its own.
 		{name: "no terminal", table: func(ps procs) { ps[200] = Proc{PPID: 150} }},
+		// The hook exec'd under Claude, which another job of its shell put
+		// in the background: the shell above it holds the surface's
+		// terminal, but it is not the agent.
+		{name: "a job beside claude", pid: 400, table: func(ps procs) {
+			ps[200] = Proc{PPID: 150, PGID: 200, TPGID: 250, TTY: "ttys004"}
+			ps[150] = Proc{PPID: 100, PGID: 150, TPGID: 250, TTY: "ttys004"}
+		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			table := claudeTable()
 			if c.table != nil {
 				c.table(table)
 			}
-			err := cmuxWith(s, table, 500, nil).Verify(ctx)
+			pid := 500
+			if c.pid != 0 {
+				pid = c.pid
+			}
+			err := cmuxWith(s, table, pid, nil).Verify(ctx)
 			if (err == nil) != c.ok {
 				t.Fatalf("verify: %v", err)
 			}

@@ -22,7 +22,6 @@ import (
 // The named keys Key takes; any other key is one character, typed as it is.
 const (
 	KeyUp    = "up"
-	KeyDown  = "down"
 	KeyEnter = "enter"
 )
 
@@ -30,8 +29,7 @@ const (
 type Host interface {
 	// Read returns the end of the pane's screen as text, a line per row.
 	Read(ctx context.Context) (string, error)
-	// Key presses one key: a single character, or KeyUp, KeyDown or
-	// KeyEnter.
+	// Key presses one key: a single character, or KeyUp or KeyEnter.
 	Key(ctx context.Context, key string) error
 	// Paste types text as one bracketed paste, with no Enter after it.
 	Paste(ctx context.Context, text string) error
@@ -44,8 +42,8 @@ type Pane interface {
 	// String names the pane: "Rex block <id>" or "cmux surface <id>".
 	String() string
 	// Verify returns nil when the program in the pane's foreground is the
-	// agent that ran this hook: the hook's parent, or the parent of the
-	// shell that ran it. A Claude Code inside tmux or ssh in the pane is not.
+	// agent that ran this hook, or a program it started. A Claude Code
+	// inside tmux or ssh in the pane is not.
 	Verify(ctx context.Context) error
 }
 
@@ -172,22 +170,27 @@ func (s System) rexBinary(goos string) string {
 	return ""
 }
 
-// parents is the hook's parents, nearest first, as far as hookDepth.
-func (s System) parents(ctx context.Context) ([]Proc, error) {
+// agent is the agent that ran the hook: the nearest of the hook's parents,
+// as far as hookDepth, that leads its process group on a terminal. The shell
+// the hook runs in is in the agent's group or has no terminal, so it is
+// passed over, and a shell with job control starts the agent as a group of
+// its own, so the shell above the agent is never taken for it.
+func (s System) agent(ctx context.Context) (Proc, error) {
 	read := s.proc()
 	p, err := read(ctx, s.pid())
 	if err != nil {
-		return nil, err
+		return Proc{}, err
 	}
-	var out []Proc
 	for range hookDepth {
 		if p.PPID <= 1 {
 			break
 		}
 		if p, err = read(ctx, p.PPID); err != nil {
-			return nil, err
+			return Proc{}, err
 		}
-		out = append(out, p)
+		if p.PID == p.PGID && p.TPGID > 0 {
+			return p, nil
+		}
 	}
-	return out, nil
+	return Proc{}, errNotAgent
 }

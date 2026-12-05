@@ -8,6 +8,7 @@ package pane
 // in the session REX_SESSION or REX_BLOCK names.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -52,19 +53,9 @@ func (p *rexPane) run(ctx context.Context, stdin string, args ...string) ([]byte
 	cmd.Stdin = strings.NewReader(stdin)
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("rex %s: %w", args[1], firstErr(ctx.Err(), err))
+		return nil, fmt.Errorf("rex %s: %w", args[1], cmp.Or(ctx.Err(), err))
 	}
 	return out, nil
-}
-
-// firstErr is the first error that is set.
-func firstErr(errs ...error) error {
-	for _, err := range errs {
-		if err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // target is the flags that name the block.
@@ -94,11 +85,11 @@ func (rp rexProcess) chain() []int {
 	return pids
 }
 
-// Verify asks Rex for the block's foreground process and its parents: one of
-// them must be the hook's parent or grandparent. Claude Code is the
-// foreground while its dialog is up, or the parent of a program it started
-// there; under tmux or ssh the foreground is tmux's client or ssh, which the
-// hook does not descend from.
+// Verify asks Rex for the block's foreground process and its parents: the
+// hook's agent must be one of them. Claude Code is the foreground while its
+// dialog is up, or the parent of a program it started there; under tmux or
+// ssh the foreground is tmux's client or ssh, which the agent is not, and
+// neither is another job of the shell the agent runs in.
 func (p *rexPane) Verify(ctx context.Context) error {
 	out, err := p.run(ctx, "", append([]string{"block", "call"}, append(p.target(), "process")...)...)
 	if err != nil {
@@ -108,22 +99,14 @@ func (p *rexPane) Verify(ctx context.Context) error {
 	if err := json.Unmarshal(out, &rp); err != nil {
 		return errors.New("rex process: unreadable reply")
 	}
-	parents, err := p.sys.parents(ctx)
+	agent, err := p.sys.agent(ctx)
 	if err != nil {
 		return err
 	}
-	return foregroundIsParent(rp.chain(), parents)
-}
-
-// foregroundIsParent checks that one of the hook's parents is the pane's
-// foreground process or one of that process's parents.
-func foregroundIsParent(chain []int, parents []Proc) error {
-	for _, h := range parents {
-		if slices.Contains(chain, h.PID) {
-			return nil
-		}
+	if !slices.Contains(rp.chain(), agent.PID) {
+		return errNotAgent
 	}
-	return errNotAgent
+	return nil
 }
 
 // rexRead is the Lua script that reads the end of a block's screen and

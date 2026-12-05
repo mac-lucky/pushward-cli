@@ -73,9 +73,15 @@ func TestRexLive(t *testing.T) {
 			return false
 		}
 		if strings.Contains(screen, "trust this folder") {
-			_ = p.Key(ctx, "down")
-			time.Sleep(300 * time.Millisecond)
-			_ = p.Key(ctx, KeyEnter)
+			// A key that comes while the dialog is drawn is dropped, and
+			// Enter on its first row exits: each key waits, and Enter
+			// waits for the caret on the second row.
+			time.Sleep(Settle)
+			if strings.Contains(screen, "\u276F Yes, I trust") {
+				_ = p.Key(ctx, KeyEnter)
+			} else {
+				_ = p.Key(ctx, "down")
+			}
 			return false
 		}
 		return strings.Contains(screen, "plan mode")

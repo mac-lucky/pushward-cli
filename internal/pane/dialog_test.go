@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -116,5 +117,27 @@ func TestSameDialog(t *testing.T) {
 		if d, ok := readDialog(screen(t, file)); ok && d.Same(asked) {
 			t.Errorf("%s passed for the plan asked", file)
 		}
+	}
+	// A revised plan is drawn with the same dialog, its own text above it.
+	revised := strings.Replace(screen(t, "plan-2.1.337-feedback-typed.txt"), "plan.txt (size 0)", "plan2.txt (size 0)", 1)
+	if d, ok := readDialog(revised); !ok || d.Same(asked) {
+		t.Errorf("a revised plan passed for the plan asked (read %v)", ok)
+	}
+}
+
+// A plan whose own end is not drawn above the rows is told apart by what is
+// drawn there.
+func TestSameDialogWithoutThePlansEnd(t *testing.T) {
+	long := screen(t, "plan-long.txt")
+	asked, ok := ReadPlan(long, Plan{File: capturedFile})
+	if !ok {
+		t.Fatal("no plan dialog")
+	}
+	if d, ok := readDialog(long); !ok || !d.Same(asked) {
+		t.Error("the same screen is not the same dialog")
+	}
+	revised := strings.Replace(long, "Done when the pipeline is green on main.", "Done when the pipeline is green on a branch.", 1)
+	if d, ok := readDialog(revised); !ok || d.Same(asked) {
+		t.Errorf("a revised plan passed for the plan asked (read %v)", ok)
 	}
 }

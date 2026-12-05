@@ -23,6 +23,9 @@ const Placeholder = "Tell Claude what to change"
 // PlanFile is the plan file the dialog names, as ExitPlanMode's input has it.
 const PlanFile = "/home/u/.claude/plans/plan-a-one-step-steady-storm-of-519cf093.md"
 
+// PlanText is the plan the dialog shows until SetPlan replaces it.
+const PlanText = "Create an empty file plan.txt (touch plan.txt)."
+
 // Pane shows the plan dialog of Claude Code 2.1.337, until it is answered.
 // A digit answers its row, except the feedback row's, which it gives the
 // focus; a digit typed while that row has the focus goes into it as text.
@@ -32,6 +35,7 @@ const PlanFile = "/home/u/.claude/plans/plan-a-one-step-steady-storm-of-519cf093
 type Pane struct {
 	mu       sync.Mutex
 	rows     []string
+	plan     string
 	feedback bool
 	caret    int
 	typed    string
@@ -52,7 +56,7 @@ type Pane struct {
 // New draws the dialog with rows, the last of which takes feedback when
 // feedback is set.
 func New(rows []string, feedback bool) *Pane {
-	return &Pane{rows: rows, feedback: feedback, up: true, answer: -1}
+	return &Pane{rows: rows, plan: PlanText, feedback: feedback, up: true, answer: -1}
 }
 
 // Default is the dialog as Claude Code 2.1.337 draws it.
@@ -86,6 +90,14 @@ func (p *Pane) Close() {
 	p.up = false
 }
 
+// SetPlan shows another plan above the same dialog, as a revised plan's
+// dialog does, up again and unanswered.
+func (p *Pane) SetPlan(plan string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.plan, p.up, p.caret, p.typed, p.answer, p.text = plan, true, 0, "", -1, ""
+}
+
 // OnRead runs f, under the pane's lock, before each read, with its number
 // from 1.
 func (p *Pane) OnRead(f func(n int, p *Pane)) {
@@ -96,9 +108,6 @@ func (p *Pane) OnRead(f func(n int, p *Pane)) {
 
 // SetScreen is Show for an OnRead function, which holds the lock.
 func (p *Pane) SetScreen(screen string) { p.screen = screen }
-
-// SetUp is Close, or the dialog drawn again, for an OnRead function.
-func (p *Pane) SetUp(up bool) { p.up = up }
 
 // Keys is every key pressed, and every paste as "paste:<text>", in order.
 func (p *Pane) Keys() []string {
@@ -147,7 +156,7 @@ func (p *Pane) draw() string {
 		" Here is Claude's plan:",
 		"",
 		strings.Repeat(dash, 80),
-		" Create an empty file plan.txt (touch plan.txt).",
+		" " + p.plan,
 		strings.Repeat(dash, 80),
 		"",
 		strings.Repeat(rule, 80),
