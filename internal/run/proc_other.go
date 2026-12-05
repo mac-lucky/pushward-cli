@@ -15,6 +15,8 @@ func forward(*os.Process, os.Signal, func() bool) {}
 
 func terminalSentInterrupt() bool { return true }
 
+func inheritIgnored() {}
+
 func quietPipe() func() { return func() {} }
 
 func exitStatus(ps *os.ProcessState) (int, string) {

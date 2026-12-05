@@ -41,19 +41,41 @@ type card struct {
 	// started is when the command started.
 	started time.Time
 
-	mu sync.Mutex
 	up bool
-	// stuck stops the updates after a refusal that would come again; dead
-	// stops every call (the key was refused).
-	stuck, dead bool
-	last        map[string]any
-	lastSent    time.Time
+	// stuck stops the updates after a refusal that would come again.
+	stuck    bool
+	last     map[string]any
+	lastSent time.Time
+
+	mu sync.Mutex
+	// dead stops every call: the key was refused.
+	dead bool
 }
 
 // shown is text from the command as the card or a notification carries it:
 // credentials masked, one line, cut to n runes.
 func shown(s string, n int) string {
 	return cardtext.Cut(cardtext.OneLine(cardtext.Mask(s)), n)
+}
+
+// maskLines masks lines as one text, so a rule that needs more than one line
+// (a key's BEGIN line and its body, "Password:" and the next line) sees them
+// together, and returns the lines that are not blank.
+func maskLines(lines []string) []string {
+	var out []string
+	for l := range strings.SplitSeq(cardtext.Mask(strings.Join(lines, "\n")), "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+func lastOf(lines []string) string {
+	if len(lines) == 0 {
+		return ""
+	}
+	return lines[len(lines)-1]
 }
 
 // view is what the card shows of the output: the latest line, the last few
@@ -69,10 +91,18 @@ func (c *card) view() view {
 		return view{}
 	}
 	line, recent, p := c.log.snapshot()
-	if p != nil {
+	masked := maskLines(recent)
+	switch {
+	case p != nil:
 		line = p.line
+	case line == "":
+	case len(recent) > 0 && recent[len(recent)-1] == line:
+		line = lastOf(masked)
+	default:
+		// The line being written, masked with the lines before it.
+		line = lastOf(maskLines(append(recent, line)))
 	}
-	return view{line: shown(line, maxState), recent: recent, p: p}
+	return view{line: shown(line, maxState), recent: masked, p: p}
 }
 
 func (v view) bar() bool { return v.p != nil && v.p.total > 0 }
@@ -84,8 +114,12 @@ func (v view) count(done int) string {
 // running is the card's content while the command runs. A plain run is a
 // timer counting up: the device draws the elapsed time from the start the
 // server stamps, so no update is spent on it. Once a parser knows how many
-// resources a run has, the card turns generic, the template with a bar; it
-// has no clock.
+// resources a run applies, the card turns generic, the template with a bar;
+// it has no clock.
+//
+// The server merges an update into what the card had, so what an earlier run
+// on the same --slug left (its colour, its last line as the subtitle) is
+// cleared with a null.
 func (c *card) running() map[string]any {
 	v := c.view()
 	state := v.line
@@ -94,21 +128,24 @@ func (c *card) running() map[string]any {
 	}
 	if v.bar() {
 		return map[string]any{
-			"template": "generic",
-			"progress": min(float64(v.p.done)/float64(v.p.total), 1),
-			"state":    state,
-			"subtitle": v.count(v.p.done),
-			"icon":     "terminal",
+			"template":     "generic",
+			"progress":     min(float64(v.p.done)/float64(v.p.total), 1),
+			"state":        state,
+			"subtitle":     v.count(v.p.done),
+			"icon":         "terminal",
+			"accent_color": nil,
 			// The timer's start, which a generic card does not show.
 			"start_date": nil,
 		}
 	}
 	return map[string]any{
-		"template":   "countdown",
-		"direction":  "up",
-		"state":      state,
-		"icon":       "terminal",
-		"show_ruler": false,
+		"template":     "countdown",
+		"direction":    "up",
+		"state":        state,
+		"icon":         "terminal",
+		"show_ruler":   false,
+		"accent_color": nil,
+		"subtitle":     nil,
 	}
 }
 
@@ -209,15 +246,18 @@ func (c *card) update(ctx context.Context) {
 // finish ends the card and sends the notification, side by side.
 func (c *card) finish(ctx context.Context, o outcome) {
 	v := c.view()
+	if c.isDead() {
+		return
+	}
 	var wg sync.WaitGroup
-	if c.up && !c.dead {
+	if c.up {
 		wg.Go(func() {
 			if err := c.send(ctx, "updateActivity", c.params(), map[string]any{"state": "ended", "content": c.final(o, v)}); err != nil {
 				c.refused("the Live Activity did not end", err)
 			}
 		})
 	}
-	if c.wantsNotice(o) && !c.dead {
+	if c.wantsNotice(o) {
 		wg.Go(func() {
 			if err := c.send(ctx, "createNotification", nil, c.notice(o, v)); err != nil {
 				c.refused("the notification did not go out", err)
@@ -253,6 +293,7 @@ func (c *card) final(o outcome, v view) map[string]any {
 			sub = v.line
 		}
 	}
+	content["subtitle"] = nil
 	if sub = shown(sub, maxState); sub != "" {
 		content["subtitle"] = sub
 	}
@@ -307,14 +348,22 @@ func (c *card) notice(o outcome, v view) map[string]any {
 }
 
 // refused records a call that failed: the user hears of the first one, and a
-// refused key stops every call after it.
+// refused key (401) stops every call after it. A 403 does not: it refuses one
+// thing the key may not do, a key that sends notifications but has no
+// activity permission, or none for this slug.
 func (c *card) refused(what string, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if errors.Is(err, ErrNoKey) || isStatus(err, http.StatusUnauthorized) || isStatus(err, http.StatusForbidden) {
+	if isStatus(err, http.StatusUnauthorized) {
 		c.dead = true
 	}
 	c.warn(what, err)
+}
+
+func (c *card) isDead() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.dead
 }
 
 func contains(list []string, s string) bool {
@@ -340,14 +389,13 @@ func isStatus(err error, status int) bool {
 	return errors.As(err, &ae) && ae.Status == status
 }
 
-// transient reports whether a failed update may go through later: the
-// network, the server, or the rate limit (not the monthly quota).
+// transient reports whether a failed update may go through later. An answer
+// from PushWard is judged as the client judges it (the server, or the rate
+// limit but not the monthly quota); no answer at all, the network or a
+// timeout, may come next time.
 func transient(err error) bool {
 	var ae *api.Error
-	if !errors.As(err, &ae) {
-		return true
-	}
-	return ae.Status >= 500 || ae.Status == http.StatusTooManyRequests && ae.Code != api.CodeQuotaExceeded
+	return !errors.As(err, &ae) || api.Transient(err)
 }
 
 // reason says why a call failed, without the key or the card's text.
@@ -355,7 +403,7 @@ func reason(err error) string {
 	var ae *api.Error
 	var te *api.TransportError
 	switch {
-	case errors.As(err, &ae) && (ae.Status == http.StatusUnauthorized || ae.Status == http.StatusForbidden):
+	case errors.As(err, &ae) && ae.Status == http.StatusUnauthorized:
 		return fmt.Sprintf("PushWard refused the key: %d", ae.Status)
 	case errors.As(err, &ae):
 		s := fmt.Sprintf("PushWard answered %d", ae.Status)

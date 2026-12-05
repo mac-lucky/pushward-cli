@@ -29,15 +29,10 @@ import (
 // body. The cmd package backs it with the CLI's own client.
 type Caller func(ctx context.Context, op string, params map[string]string, query url.Values, body map[string]any) ([]byte, error)
 
-// ErrNoKey is what a Caller returns when it has no usable API key.
-var ErrNoKey = errors.New("no usable API key")
-
 // Options are pushward run's flags.
 type Options struct {
 	// Name and Slug name the card; DefaultName and DefaultSlug fill them.
 	Name, Slug string
-	// OwnSlug is true when Slug was made for this run.
-	OwnSlug bool
 	// NoOutput keeps the command's output off the card and out of the
 	// notification.
 	NoOutput bool
@@ -64,6 +59,9 @@ const (
 	// drainWait is how long output may still come once the command has
 	// exited, from a process it left behind holding its stdout.
 	drainWait = 2 * time.Second
+	// stopGrace is what is left of pushward's waits once the command has
+	// exited and a stop signal comes: enough for a call under way to land.
+	stopGrace = time.Second
 )
 
 // Runner runs one command.
@@ -99,8 +97,8 @@ type outcome struct {
 	code int
 	// signal names the signal the command died of.
 	signal string
-	// stopped is true when pushward was told to stop (Ctrl-C, SIGTERM,
-	// SIGHUP) and passed it on.
+	// stopped is true when pushward was told to stop (Ctrl-C, Ctrl-\,
+	// SIGTERM, SIGHUP) and passed it on.
 	stopped bool
 	took    time.Duration
 }
@@ -162,20 +160,35 @@ func (r *Runner) Run(ctx context.Context, argv []string) int {
 	if o.Name == "" {
 		o.Name = DefaultName(argv)
 	}
-	if o.Slug == "" {
-		o.Slug, o.OwnSlug = DefaultSlug(argv), true
+	own := o.Slug == ""
+	if own {
+		o.Slug = DefaultSlug(argv)
 	}
-	c := &card{call: r.Call, opts: o, log: log, warn: r.warn, own: o.OwnSlug, started: time.Now()}
+	c := &card{call: r.Call, opts: o, log: log, warn: r.warn, own: own, started: time.Now()}
 	if r.Call == nil && r.NoCard != nil {
 		r.warn("no Live Activity for this run", r.NoCard)
 	}
 
 	sigs := r.Signals
 	if sigs == nil {
-		ch := make(chan os.Signal, 4)
-		signal.Notify(ch, stopSignals...)
-		defer signal.Stop(ch)
-		sigs = ch
+		// A signal pushward was started with ignored (nohup's SIGHUP, the
+		// SIGINT of a shell's background job) stays ignored, so the command
+		// inherits that as it would without pushward between: Go stops
+		// ignoring a signal it is asked to deliver.
+		inheritIgnored()
+		var pass []os.Signal
+		for _, s := range stopSignals {
+			if !signal.Ignored(s) {
+				pass = append(pass, s)
+			}
+		}
+		// Notify with no signals would deliver every signal.
+		if len(pass) > 0 {
+			ch := make(chan os.Signal, 4)
+			signal.Notify(ch, pass...)
+			defer signal.Stop(ch)
+			sigs = ch
+		}
 	}
 	defer quietPipe()()
 
@@ -198,18 +211,19 @@ func (r *Runner) Run(ctx context.Context, argv []string) int {
 			_ = p.r.Close()
 		}
 	}
+	var window, master *os.File
 	if t := terminal(r.Stdout); t != nil {
 		// A terminal gets a terminal: colours, line buffering and progress
 		// bars stay as they are without pushward between. stdin stays the
 		// real one, so prompts read it as before.
-		if master, tty, err := openPTY(t); err == nil {
+		if m, tty, err := openPTY(t); err == nil {
+			window, master = t, m
 			cmd.Stdout = tty
 			if terminal(r.Stderr) != nil {
 				cmd.Stderr = tty
 			}
 			theirs = append(theirs, tty)
-			pipes = append(pipes, pipe{master, out})
-			stopResize = watchSize(t, master)
+			pipes = append(pipes, pipe{m, out})
 		}
 	}
 	for _, p := range []struct {
@@ -235,6 +249,9 @@ func (r *Runner) Run(ctx context.Context, argv []string) int {
 	for _, f := range theirs {
 		_ = f.Close()
 	}
+	calls, cancelCalls := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancelCalls()
+	after := afterExit{sigs: sigs}
 	if err != nil {
 		theirs = nil
 		closeAll()
@@ -245,15 +262,19 @@ func (r *Runner) Run(ctx context.Context, argv []string) int {
 		log.mu.Unlock()
 		if r.Call != nil {
 			// Nothing ran, so there is no card, but a failure still tells.
-			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), o.EndWithin)
-			defer cancel()
-			c.finish(ctx, outcome{code: code})
+			sent := make(chan struct{})
+			go func() {
+				defer close(sent)
+				c.finish(calls, outcome{code: code})
+			}()
+			after.end(sent, cancelCalls, o.EndWithin)
 		}
 		return code
 	}
+	if master != nil {
+		stopResize = watchSize(window, master, cmd.Process)
+	}
 
-	calls, cancelCalls := context.WithCancel(context.WithoutCancel(ctx))
-	defer cancelCalls()
 	exited := make(chan outcome, 1)
 	cardDone := make(chan struct{})
 	if r.Call != nil {
@@ -297,12 +318,21 @@ wait:
 			stopped = true
 			_ = cmd.Process.Signal(terminate)
 		case <-waited:
+			// A stop that came with the exit is the one that ended the
+			// command (Ctrl-C reaches it and pushward at once), not a
+			// second one.
+			for pending := true; pending; {
+				select {
+				case <-sigs:
+					stopped = true
+				default:
+					pending = false
+				}
+			}
 			break wait
 		}
 	}
-	select {
-	case <-drained:
-	case <-time.After(drainWait):
+	if !after.wait(drained, drainWait) {
 		// Something the command started still holds its output: stop
 		// reading it.
 		for _, p := range pipes {
@@ -315,13 +345,53 @@ wait:
 		code, sig = exitStatus(ps)
 	}
 	exited <- outcome{code: code, signal: sig, stopped: stopped, took: time.Since(c.started)}
-	end := time.AfterFunc(o.EndWithin, cancelCalls)
-	defer end.Stop()
-	select {
-	case <-cardDone:
-	case <-time.After(o.EndWithin + time.Second):
-	}
+	after.end(cardDone, cancelCalls, o.EndWithin)
 	return code
+}
+
+// afterExit bounds pushward's own waits once the command has exited or failed
+// to start: the last of its output, the card's end, the notification. A stop
+// signal then (a second Ctrl-C to get the shell back) leaves them stopGrace in
+// all, not the rest of their time.
+type afterExit struct {
+	sigs <-chan os.Signal
+	// stopBy is when a stop signal ends the waits; zero before one.
+	stopBy time.Time
+}
+
+// wait waits for done at most d and reports whether it closed.
+func (a *afterExit) wait(done <-chan struct{}, d time.Duration) bool {
+	by := time.Now().Add(d)
+	for {
+		if !a.stopBy.IsZero() && a.stopBy.Before(by) {
+			by = a.stopBy
+		}
+		t := time.NewTimer(time.Until(by))
+		select {
+		case <-done:
+			t.Stop()
+			return true
+		case <-t.C:
+			return false
+		case <-a.sigs:
+			t.Stop()
+			if a.stopBy.IsZero() {
+				a.stopBy = time.Now().Add(stopGrace)
+			}
+		}
+	}
+}
+
+// end waits for the calls behind done for at most d, then cancels them.
+func (a *afterExit) end(done <-chan struct{}, cancel context.CancelFunc, d time.Duration) {
+	if a.wait(done, d) {
+		return
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+	}
 }
 
 // pump copies one output of the command into its stream until it ends. When

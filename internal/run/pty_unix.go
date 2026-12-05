@@ -21,23 +21,39 @@ func openPTY(t *os.File) (master, tty *os.File, err error) {
 	return master, tty, nil
 }
 
-func resize(t, master *os.File) {
-	if ws, err := pty.GetsizeFull(t); err == nil {
-		_ = pty.Setsize(master, ws)
+// resize gives master the size of t and reports whether that changed it.
+func resize(t, master *os.File) bool {
+	ws, err := pty.GetsizeFull(t)
+	if err != nil {
+		return false
 	}
+	if old, err := pty.GetsizeFull(master); err == nil && *old == *ws {
+		return false
+	}
+	return pty.Setsize(master, ws) == nil
 }
 
 // watchSize keeps the command's terminal the size of t as the window
-// changes.
-func watchSize(t, master *os.File) (stop func()) {
+// changes. The command hears of a change from the real terminal, maybe before
+// its own has the new size, and its own tells nobody (it is no process's
+// controlling terminal): so once it is resized, the command is told again.
+func watchSize(t, master *os.File, p *os.Process) (stop func()) {
 	ch := make(chan os.Signal, 1)
 	signal.Notify(ch, syscall.SIGWINCH)
-	done := make(chan struct{})
+	done, stopped := make(chan struct{}), make(chan struct{})
+	changed := func() {
+		if resize(t, master) {
+			_ = p.Signal(syscall.SIGWINCH)
+		}
+	}
 	go func() {
+		defer close(stopped)
+		// A change while the command was starting.
+		changed()
 		for {
 			select {
 			case <-ch:
-				resize(t, master)
+				changed()
 			case <-done:
 				return
 			}
@@ -46,5 +62,6 @@ func watchSize(t, master *os.File) (stop func()) {
 	return func() {
 		signal.Stop(ch)
 		close(done)
+		<-stopped
 	}
 }

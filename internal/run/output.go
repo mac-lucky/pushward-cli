@@ -5,6 +5,8 @@ import (
 	"io"
 	"strings"
 	"sync"
+
+	"github.com/mac-lucky/pushward-cli/internal/cardtext"
 )
 
 const (
@@ -22,12 +24,17 @@ const (
 )
 
 // outputLog is what the command printed, as far as the card needs it: the
-// latest line and the last few finished ones, terminal escapes taken out.
+// latest line and the last few finished ones, terminal escapes taken out and
+// the body of a private key masked.
 type outputLog struct {
 	mu     sync.Mutex
 	line   string
 	recent []string
 	parse  parser
+	// keys masks a private key printed line by line, which the masking of
+	// the card's text, a few lines at a time, would miss once its BEGIN line
+	// is out of sight.
+	keys cardtext.KeyLines
 	// changed is signalled after every write, so the card looks again.
 	changed chan struct{}
 }
@@ -37,12 +44,25 @@ func newOutputLog() *outputLog {
 }
 
 func (l *outputLog) finished(s string) {
+	s = l.keys.Line(s)
 	l.line = s
+	if s == cardtext.Masked && len(l.recent) > 0 && l.recent[len(l.recent)-1] == s {
+		// One *** stands for the whole key.
+		return
+	}
 	if len(l.recent) == recentLines {
 		copy(l.recent, l.recent[1:])
 		l.recent = l.recent[:recentLines-1]
 	}
 	l.recent = append(l.recent, s)
+}
+
+// partial records the line being written.
+func (l *outputLog) partial(s string) {
+	if l.keys.InKey() {
+		s = cardtext.Masked
+	}
+	l.line = s
 }
 
 func (l *outputLog) notify() {
@@ -155,7 +175,7 @@ func (s *scanner) feed(b []byte) {
 		}
 	}
 	if t := s.text(); t != "" {
-		s.log.line = t
+		s.log.partial(t)
 	}
 }
 

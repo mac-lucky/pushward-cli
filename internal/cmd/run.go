@@ -16,10 +16,12 @@ func newRunCmd(a *App) *cobra.Command {
 has been running, the last line of its output, and how it ended. The
 command starts at once with your stdin, stdout and stderr, and pushward
 exits with its exit code (128 plus the signal for one that died of a
-signal). Ctrl-C, SIGTERM and SIGHUP reach the command, and pushward waits
-for it to exit. On a terminal (macOS and Linux) the command writes to a
-terminal of its own, so colours, progress bars and prompts work as before;
-in a pipe, from cron and on Windows its output goes through unchanged.
+signal). Ctrl-C, Ctrl-\, SIGTERM and SIGHUP reach the command, and pushward
+waits for it to exit; a signal pushward was started with ignored (nohup)
+stays ignored in the command. On a terminal (macOS and Linux) the command
+writes to a terminal of its own, so colours, progress bars and prompts work
+as before; in a pipe, from cron and on Windows its output goes through
+unchanged.
 
   pushward run -- vagrant up
   pushward run --name "Nightly backup" -- ./backup.sh /mnt/data
@@ -28,16 +30,17 @@ in a pipe, from cron and on Windows its output goes through unchanged.
 The card ends green on exit 0 and red otherwise, and a failure also sends a
 notification with the exit code and the last lines of output (--notify
 always sends one either way, never sends none). A run you stop with Ctrl-C,
-SIGTERM or SIGHUP ends grey, with no notification.
+Ctrl-\, SIGTERM or SIGHUP ends grey, with no notification.
 
 terraform and tofu with -json, and packer with -machine-readable, are read
-as they run: the card shows a bar of the resources applied out of the
-plan's total and the resource being applied, and the notification names the
-resources or the build that failed. Their output is printed as the text
-each line carries, so the terminal still reads; --raw prints the JSON or
-CSV unchanged, for jq. Packer gives no count of the steps ahead, so its card
-has no bar. --progress off reads nothing, --progress terraform or packer
-reads a command auto does not recognise.
+as they run: once terraform applies, the card shows a bar of the resources
+applied out of the plan's total (data sources it reads are not counted, and
+a plan alone gets no bar) and the resource being applied, and the
+notification names the resources or the build that failed. Their output is
+printed as the text each line carries, so the terminal still reads; --raw
+prints the JSON or CSV unchanged, for jq. Packer gives no count of the
+steps ahead, so its card has no bar. --progress off reads nothing,
+--progress terraform or packer reads a command auto does not recognise.
 
 What leaves this machine: the card's name and the last line of output, with
 values that look like keys or passwords masked first, which catches the
@@ -49,7 +52,9 @@ Every update counts against your Live Activity quota: a run is a create,
 the start, at most one update per --every while what the card shows
 changes, and the end. The card is deleted 15 minutes after it ends. When
 no key is set, or PushWard is slow, down or refuses the key, the command
-runs all the same and pushward prints one warning.
+runs all the same and pushward prints one warning. Once the command has
+exited, pushward waits at most 10 seconds for PushWard; Ctrl-C cuts that
+to a second.
 
 Flags go before the command; -- ends them.`,
 		Args: checkArgs,

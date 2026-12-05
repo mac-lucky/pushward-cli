@@ -12,6 +12,12 @@ import (
 // Masked replaces a value Mask takes out.
 const Masked = "***"
 
+// The first and last line of a PEM private key.
+const (
+	keyBegin = `-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`
+	keyEnd   = `-----END [A-Z0-9 ]*PRIVATE KEY-----`
+)
+
 // Cut shortens s to at most n runes, ending in "..." when it had to cut.
 func Cut(s string, n int) string {
 	if utf8.RuneCountInString(s) <= n {
@@ -68,7 +74,12 @@ var (
 	// The body of a PEM private key: base64 lines (or a literal \n between
 	// them) to its END line or, cut short, the base64 runs that follow.
 	// Anything else in between, a command say, stops it and stays readable.
-	pemKey = regexp.MustCompile(`(-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----)(?:(?:[A-Za-z0-9+/=\s]|\\n)*?(-----END [A-Z0-9 ]*PRIVATE KEY-----)|(?:\s|\\n)*[A-Za-z0-9+/=]{16,}(?:(?:\s|\\n)+[A-Za-z0-9+/=]{16,})*)`)
+	pemKey = regexp.MustCompile(`(` + keyBegin + `)(?:(?:[A-Za-z0-9+/=\s]|\\n)*?(` + keyEnd + `)|(?:\s|\\n)*[A-Za-z0-9+/=]{16,}(?:(?:\s|\\n)+[A-Za-z0-9+/=]{16,})*)`)
+	// KeyLines' view of a key: its BEGIN and END lines, and a line of its
+	// body, base64 or a header of the old encrypted format (Proc-Type:).
+	keyBeginLine = regexp.MustCompile(keyBegin)
+	keyEndLine   = regexp.MustCompile(keyEnd)
+	keyBodyLine  = regexp.MustCompile(`^(?:[A-Za-z0-9+/=]+|(?:Proc-Type|DEK-Info): .*)$`)
 	// author, authors, authorship and authority are names, not credentials.
 	authorWord = regexp.MustCompile(`(?i)author(?:s|ship|ity|ities)?(?:[^a-z]|$)`)
 	secretWord = regexp.MustCompile(`(?i)token|secret|password|passwd|api_key|api-key|apikey|auth`)
@@ -124,3 +135,36 @@ func Mask(s string) string {
 func credentialLike(s string) bool {
 	return strings.ContainsAny(s, "0123456789+/=._~-") || strings.ToLower(s[1:]) != s[1:]
 }
+
+// KeyLines follows text that comes one line at a time, a command's output
+// say, and masks the body of a PEM private key in it. Mask needs the BEGIN
+// line and the body in one string; a line of base64 on its own is nothing it
+// can tell from other text. The zero value is ready to use.
+type KeyLines struct{ inKey bool }
+
+// Line returns line, or Masked for a line of a private key's body: one after
+// a BEGIN ... PRIVATE KEY line, up to its END line or, for a key cut short,
+// the first line that is not part of a key.
+func (k *KeyLines) Line(line string) string {
+	t := strings.TrimSpace(line)
+	if k.inKey {
+		switch {
+		case t == "":
+			return line
+		case keyEndLine.MatchString(t):
+			k.inKey = false
+			return line
+		case keyBodyLine.MatchString(t):
+			return Masked
+		}
+		k.inKey = false
+	}
+	if keyBeginLine.MatchString(t) && !keyEndLine.MatchString(t) {
+		k.inKey = true
+	}
+	return line
+}
+
+// InKey reports whether the lines so far stopped inside a key's body, which
+// makes a line still being written part of it.
+func (k *KeyLines) InKey() bool { return k.inKey }

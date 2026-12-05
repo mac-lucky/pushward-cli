@@ -252,6 +252,13 @@ func TestCardLifecycle(t *testing.T) {
 	if calls[1].body["state"] != "ongoing" || start["template"] != "countdown" || start["direction"] != "up" || time.Since(time.Unix(int64(since), 0)) > time.Minute {
 		t.Errorf("start %v", calls[1].body)
 	}
+	// The server merges the content into what the slug had: an earlier run's
+	// colour and subtitle are cleared, not carried into this one.
+	for _, k := range []string{"accent_color", "subtitle"} {
+		if v, ok := start[k]; !ok || v != nil {
+			t.Errorf("start %s: %v (sent %v)", k, v, ok)
+		}
+	}
 	end := content(calls[2])
 	if calls[2].body["state"] != "ended" || end["state"] != "Done" || end["accent_color"] != "green" || end["subtitle"] != "linked" || end["start_date"] != nil {
 		t.Errorf("end %v", calls[2].body)
@@ -337,6 +344,60 @@ func TestNoOutput(t *testing.T) {
 	ups := f.sent("updateActivity")
 	if content(ups[0])["state"] != "Running" || content(ups[len(ups)-1])["state"] != "Failed (exit 1)" {
 		t.Errorf("updates %+v", ups)
+	}
+	// No subtitle of its own, and none left from an earlier run.
+	if v, ok := content(ups[len(ups)-1])["subtitle"]; !ok || v != nil {
+		t.Errorf("end subtitle %v (sent %v)", v, ok)
+	}
+}
+
+// A private key in the output stays off the card and out of the
+// notification, however many lines it has and wherever the BEGIN line is.
+func TestKeyInOutputMasked(t *testing.T) {
+	needShell(t)
+	// Put together from pieces, so no secret scanner takes them for a leak.
+	begin, end := "-----BEGIN RSA "+"PRIVATE KEY-----", "-----END RSA "+"PRIVATE KEY-----"
+	word := "sesame" + "-" + "open"
+	var body []string
+	for i := range 12 {
+		body = append(body, "MIIE"+strings.Repeat(string(rune('a'+i)), 60))
+	}
+	for name, tc := range map[string]struct {
+		script string
+		// tail is what the notification's body ends with.
+		tail string
+	}{
+		"whole key, then a failure": {
+			fmt.Sprintf("printf '%%s\\n' '%s' %s '%s'; exit 3", begin, strings.Join(body, " "), end),
+			"***\n" + end,
+		},
+		"cut short": {
+			fmt.Sprintf("printf '%%s\\n' 'copying key' '%s' %s; exit 3", begin, strings.Join(body, " ")),
+			begin + "\n***",
+		},
+		// A rule that needs two lines sees them together.
+		"password on the next line": {
+			fmt.Sprintf("printf 'Pass%s:\\n%s\\n'; exit 3", "word", word),
+			"Password:\n***",
+		},
+	} {
+		f := &fakeAPI{}
+		r := runWith(t, f, Options{}, nil, "sh", "-c", tc.script)
+		if r.code != 3 {
+			t.Fatalf("%s: exit %d stderr %q", name, r.code, r.stderr)
+		}
+		for _, c := range f.all() {
+			b, _ := json.Marshal(c.body)
+			for _, l := range append(body, word) {
+				if bytes.Contains(b, []byte(l)) {
+					t.Errorf("%s: %s carried %q: %s", name, c.op, l, b)
+				}
+			}
+		}
+		n := f.sent("createNotification")
+		if len(n) != 1 || !strings.HasSuffix(n[0].body["body"].(string), tc.tail) {
+			t.Errorf("%s: notification %+v", name, n)
+		}
 	}
 }
 
@@ -442,6 +503,107 @@ func TestAPIFailures(t *testing.T) {
 	}
 }
 
+// A 403 refuses what the key may not do, not the key: a key that may send
+// notifications but has no activity permission (or none for this slug) gets
+// no card, and the failure notification all the same.
+func TestForbiddenCardStillNotifies(t *testing.T) {
+	needShell(t)
+	f := &fakeAPI{reply: func(_ context.Context, op string) error {
+		if op == "createActivity" {
+			return &api.Error{Method: "POST", Path: "/activities", Status: 403, Code: "integration_key.permission_denied"}
+		}
+		return nil
+	}}
+	r := runWith(t, f, Options{}, nil, "sh", "-c", "echo copying; exit 3")
+	if r.code != 3 {
+		t.Fatalf("exit %d", r.code)
+	}
+	if n := f.sent("createNotification"); len(n) != 1 || n[0].body["title"] != "sh: Failed (exit 3)" {
+		t.Errorf("notifications %+v", n)
+	}
+	if len(f.sent("updateActivity")) != 0 {
+		t.Error("updated a card that was refused")
+	}
+	if s := r.stderr.String(); strings.Count(s, "pushward:") != 1 || !strings.Contains(s, "403 integration_key.permission_denied") || strings.Contains(s, "refused the key") {
+		t.Errorf("stderr %q", s)
+	}
+}
+
+// The card's end and the notification go out side by side, and a refusal of
+// one is no race with the other. The Caller shares no lock with the card, so
+// the race detector sees what the card itself orders.
+func TestEndRefusedWhileNotifying(t *testing.T) {
+	needShell(t)
+	ops := make(chan string, 16)
+	call := func(_ context.Context, op string, _ map[string]string, _ url.Values, body map[string]any) ([]byte, error) {
+		ops <- op
+		if op == "updateActivity" && body["state"] == "ended" {
+			return nil, &api.Error{Method: "PATCH", Path: "/activities/s", Status: 401}
+		}
+		return []byte(`{}`), nil
+	}
+	r := &Runner{Call: call, Opts: Options{Slug: "s"}, Stdin: strings.NewReader(""), Stdout: &syncBuffer{}, Stderr: &syncBuffer{}, FromTerminal: func() bool { return false }}
+	if code := r.Run(context.Background(), []string{"sh", "-c", "exit 3"}); code != 3 {
+		t.Fatalf("exit %d", code)
+	}
+	close(ops)
+	var sent []string
+	for op := range ops {
+		sent = append(sent, op)
+	}
+	if !contains(sent, "createNotification") {
+		t.Errorf("calls %v", sent)
+	}
+}
+
+// Once the command has exited, a stop signal (a second Ctrl-C to get the
+// shell back) cuts pushward's wait on a PushWard that does not answer.
+func TestStopAfterExit(t *testing.T) {
+	needShell(t)
+	hang := func(ctx context.Context, op string) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	for name, tc := range map[string]struct {
+		argv []string
+		want int
+	}{
+		"exited":    {[]string{"sh", "-c", "echo bye; exit 3"}, 3},
+		"not found": {[]string{"pushward-test-no-such-command"}, 127},
+	} {
+		f := &fakeAPI{reply: hang}
+		sigs := make(chan os.Signal, 1)
+		wrote := make(chan string, 16)
+		errb := &syncBuffer{wrote: wrote}
+		out := &syncBuffer{wrote: wrote}
+		r := &Runner{Call: f.call, Opts: Options{CallTimeout: 20 * time.Second, EndWithin: 20 * time.Second}, Stdin: strings.NewReader(""),
+			Stdout: out, Stderr: errb, Signals: sigs, FromTerminal: func() bool { return false }}
+		done := make(chan int, 1)
+		go func() { done <- r.Run(context.Background(), tc.argv) }()
+		// The command printed its last line or pushward said it is missing;
+		// give it the moment to exit.
+		select {
+		case <-wrote:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: no output", name)
+		}
+		time.Sleep(300 * time.Millisecond)
+		stoppedAt := time.Now()
+		sigs <- syscall.SIGINT
+		select {
+		case code := <-done:
+			if took := time.Since(stoppedAt); took > stopGrace+2*time.Second {
+				t.Errorf("%s: returned %s after the signal", name, took)
+			}
+			if code != tc.want {
+				t.Errorf("%s: exit %d, want %d", name, code, tc.want)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: still waiting on PushWard after the signal", name)
+		}
+	}
+}
+
 func TestNoKeyWarnsOnce(t *testing.T) {
 	needShell(t)
 	r := runWith(t, nil, Options{}, nil, "sh", "-c", "echo hi; exit 4")
@@ -475,7 +637,9 @@ func TestSignals(t *testing.T) {
 		"SIGTERM":            {syscall.SIGTERM, false, 128 + int(syscall.SIGTERM)},
 		"SIGHUP":             {syscall.SIGHUP, false, 128 + int(syscall.SIGHUP)},
 		"SIGINT":             {syscall.SIGINT, false, 128 + int(syscall.SIGINT)},
+		"SIGQUIT":            {syscall.SIGQUIT, false, 128 + int(syscall.SIGQUIT)},
 		"Ctrl-C at terminal": {syscall.SIGINT, true, 128 + int(syscall.SIGTERM)},
+		`Ctrl-\ at terminal`: {syscall.SIGQUIT, true, 128 + int(syscall.SIGTERM)},
 	} {
 		f := &fakeAPI{}
 		sigs := make(chan os.Signal, 2)
@@ -664,6 +828,22 @@ func TestTerraformRun(t *testing.T) {
 	ups = f.sent("updateActivity")
 	if r.stdout.String() != string(fixture(t, "tofu-apply.jsonl")) || content(ups[len(ups)-1])["template"] != "countdown" {
 		t.Errorf("--progress off: %v", content(ups[len(ups)-1]))
+	}
+
+	// A plan applies nothing, so it never shows a bar, full or empty.
+	for _, tool := range []string{"terraform", "tofu"} {
+		tf = fakeTool(t, tool, tool+"-plan.jsonl", 0)
+		f = &fakeAPI{}
+		runWith(t, f, Options{}, nil, tf, "plan", "-json")
+		for _, u := range f.sent("updateActivity") {
+			if c := content(u); c["template"] != "countdown" || c["progress"] != nil {
+				t.Errorf("%s plan: update %v", tool, c)
+			}
+		}
+		ups = f.sent("updateActivity")
+		if end := content(ups[len(ups)-1]); end["state"] != "Done" || end["subtitle"] != "Plan: 2 to add, 0 to change, 0 to destroy." {
+			t.Errorf("%s plan: end %v", tool, end)
+		}
 	}
 }
 

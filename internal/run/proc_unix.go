@@ -11,24 +11,36 @@ import (
 )
 
 // stopSignals are passed on to the command, which decides how to stop.
-var stopSignals = []os.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP}
+// SIGQUIT (Ctrl-\) is among them, or Go's default for it would dump
+// pushward's goroutines and leave the command running.
+var stopSignals = []os.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT}
 
 // terminate is what a cancelled run sends the command.
 var terminate os.Signal = syscall.SIGTERM
 
-// forward passes sig on to the command. An interrupt from the terminal is
-// not: Ctrl-C reaches every process in the terminal's foreground group, the
-// command included, and a second one could cut its cleanup short.
+// forward passes sig on to the command. Ctrl-C and Ctrl-\ from the terminal
+// are not: the terminal sends them to every process in its foreground group,
+// the command included, and a second one could cut its cleanup short.
 func forward(p *os.Process, sig os.Signal, fromTerminal func() bool) {
-	if sig == syscall.SIGINT && fromTerminal() {
+	if (sig == syscall.SIGINT || sig == syscall.SIGQUIT) && fromTerminal() {
 		return
 	}
 	_ = p.Signal(sig)
 }
 
+// inheritIgnored ignores SIGQUIT when pushward was started with SIGINT
+// ignored. A shell starts a background job with both ignored (POSIX), and Go
+// reports only the SIGINT, so the command inherits both, as it would without
+// pushward.
+func inheritIgnored() {
+	if signal.Ignored(syscall.SIGINT) {
+		signal.Ignore(syscall.SIGQUIT)
+	}
+}
+
 // terminalSentInterrupt reports whether pushward, and with it the command,
-// is in the foreground process group of its terminal, the group Ctrl-C goes
-// to.
+// is in the foreground process group of its terminal, the group Ctrl-C and
+// Ctrl-\ go to.
 func terminalSentInterrupt() bool {
 	for _, fd := range []int{0, 1, 2} {
 		if fg, err := unix.IoctlGetInt(fd, unix.TIOCGPGRP); err == nil {

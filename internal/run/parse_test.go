@@ -18,6 +18,9 @@ import (
 //
 // with the -fail configuration for the failed runs, destroy -auto-approve
 // -json after the apply, and terraform apply -json without -auto-approve.
+// The -data runs and the plan -json runs use the terraform-data
+// configuration: a data source read during the plan and one that waits on a
+// resource, so it is read while applying.
 
 func fixture(t *testing.T, name string) []byte {
 	t.Helper()
@@ -89,6 +92,11 @@ func TestTerraformFixtures(t *testing.T) {
 			"Errored: terraform_data.app",
 			"terraform_data.app: local-exec provisioner error: Error running command 'echo deploying app; exit 3': exit status 3. Output: deploying app",
 		}, "Error: local-exec provisioner error"},
+		{"terraform-apply-data.jsonl", 2, 2, nil, "Outputs: 0"},
+		{"tofu-apply-data.jsonl", 2, 2, nil, "Outputs: 0"},
+		// A plan applies nothing: no bar.
+		{"terraform-plan.jsonl", 0, 0, nil, "Plan: 2 to add, 0 to change, 0 to destroy."},
+		{"tofu-plan.jsonl", 0, 0, nil, "Plan: 2 to add, 0 to change, 0 to destroy."},
 		{"terraform-apply-noapprove.jsonl", 0, 0, []string{
 			"Plan file or auto-approve required: Terraform cannot ask for interactive approval when -json is set. You can either apply a saved plan file, or enable the -auto-approve option.",
 		}, "Error: Plan file or auto-approve required"},
@@ -131,9 +139,14 @@ func TestTerraformLineWhileApplying(t *testing.T) {
 		_, _, p := log.snapshot()
 		return p
 	}
-	// After the plan: the total is known, nothing is done yet.
-	if p := upTo(5); p.total != 3 || p.done != 0 || p.line != "Plan: 3 to add, 0 to change, 0 to destroy." {
+	// After the plan: no bar until something is applied, as a plan may be
+	// all the command does.
+	if p := upTo(5); p.total != 0 || p.done != 0 || p.line != "Plan: 3 to add, 0 to change, 0 to destroy." {
 		t.Errorf("after the plan: %+v", p)
+	}
+	// The first resource starts: the bar, with the plan's total.
+	if p := upTo(6); p.total != 3 || p.done != 0 {
+		t.Errorf("applying: %+v", p)
 	}
 	// app and network start, network finishes: app is still running.
 	if p := upTo(8); p.done != 1 || p.line != "terraform_data.app: Creating..." {
@@ -145,6 +158,30 @@ func TestTerraformLineWhileApplying(t *testing.T) {
 	}
 	if p := upTo(14); p.line != "terraform_data.db: Still creating... [10s elapsed]" {
 		t.Errorf("still creating: %+v", p)
+	}
+}
+
+// Reads of data sources are not changes: the bar counts none of them, neither
+// the one the plan reads nor the one read while applying, after the resource
+// it waits on.
+func TestTerraformDataSourceReads(t *testing.T) {
+	for _, file := range []string{"terraform-apply-data.jsonl", "tofu-apply-data.jsonl"} {
+		data := fixture(t, file)
+		lines := bytes.SplitAfter(data, []byte("\n"))
+		upTo := func(n int) *progress {
+			_, log := feed(t, newTerraform(), false, bytes.Join(lines[:n], nil), len(data))
+			_, _, p := log.snapshot()
+			return p
+		}
+		if p := upTo(3); p.done != 0 || p.total != 0 {
+			t.Errorf("%s: the plan's read: %+v", file, p)
+		}
+		if p := upTo(11); p.done != 1 || p.total != 2 {
+			t.Errorf("%s: a created and the data source read: %+v", file, p)
+		}
+		if p := upTo(12); p.done != 1 || p.total != 2 || p.line != "terraform_data.b: Creating..." {
+			t.Errorf("%s: b being created: %+v", file, p)
+		}
 	}
 }
 

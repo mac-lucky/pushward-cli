@@ -62,7 +62,13 @@ type terraform struct {
 	// planned counts the planned changes, the total when the plan's summary
 	// is missing; summary is the total the summary gave, -1 before it.
 	planned, summary int
-	done             int
+	// done counts the changes applied. Reads of data sources are left out,
+	// as they are of the plan's total: terraform reads during the plan, and
+	// again while applying for a data source that waits on a resource.
+	done int
+	// applying is true once a change is being applied. Until then there is
+	// no bar: terraform plan -json has a total too, and nothing to apply.
+	applying bool
 	// running holds the message of each resource being applied, by
 	// address, and order the addresses in the order they last spoke.
 	running map[string]string
@@ -92,6 +98,7 @@ type tfEvent struct {
 		Resource struct {
 			Addr string `json:"addr"`
 		} `json:"resource"`
+		Action string `json:"action"`
 	} `json:"hook"`
 	Diagnostic *struct {
 		Severity string `json:"severity"`
@@ -111,9 +118,15 @@ func (t *terraform) line(b []byte) ([]byte, bool) {
 	t.seen = true
 	msg := *ev.Message
 	t.last = msg
-	addr := ""
+	addr, change := "", false
 	if ev.Hook != nil {
-		addr = ev.Hook.Resource.Addr
+		addr, change = ev.Hook.Resource.Addr, ev.Hook.Action != "read"
+	}
+	switch ev.Type {
+	case "apply_start", "apply_complete", "apply_errored":
+		t.applying = t.applying || change
+	case "provision_start":
+		t.applying = true
 	}
 	switch ev.Type {
 	case "planned_change":
@@ -134,7 +147,9 @@ func (t *terraform) line(b []byte) ([]byte, bool) {
 		"provision_start", "provision_progress", "provision_complete", "provision_errored":
 		t.speak(addr, msg)
 	case "apply_complete":
-		t.done++
+		if change {
+			t.done++
+		}
 		t.quiet(addr)
 	case "apply_errored":
 		t.errored = addName(t.errored, addr)
@@ -196,11 +211,13 @@ func (t *terraform) progress() *progress {
 	if n := len(t.order); n > 0 {
 		p.line = t.running[t.order[n-1]]
 	}
-	p.total = t.summary
-	if p.total < 0 {
-		p.total = t.planned
+	if t.applying {
+		p.total = t.summary
+		if p.total < 0 {
+			p.total = t.planned
+		}
+		p.done = min(t.done, p.total)
 	}
-	p.done = min(t.done, p.total)
 	if len(t.errored) > 0 {
 		p.failures = append(p.failures, "Errored: "+strings.Join(t.errored, ", "))
 	}

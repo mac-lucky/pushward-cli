@@ -13,4 +13,4 @@ func openPTY(*os.File) (master, tty *os.File, err error) {
 	return nil, nil, errors.ErrUnsupported
 }
 
-func watchSize(_, _ *os.File) func() { return func() {} }
+func watchSize(_, _ *os.File, _ *os.Process) func() { return func() {} }
