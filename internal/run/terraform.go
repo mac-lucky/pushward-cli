@@ -69,6 +69,12 @@ type terraform struct {
 	// applying is true once a change is being applied. Until then there is
 	// no bar: terraform plan -json has a total too, and nothing to apply.
 	applying bool
+	// planEnded is true once a plan's summary has come. A planned change or
+	// a plan's summary after that, or after a change was applied, starts the
+	// plan of the next run (a script that applies more than once), and the
+	// counts start over. An apply of a saved plan plans nothing, so it keeps
+	// the total of the plan run before it.
+	planEnded bool
 	// running holds the message of each resource being applied, by
 	// address, and order the addresses in the order they last spoke.
 	running map[string]string
@@ -130,6 +136,7 @@ func (t *terraform) line(b []byte) ([]byte, bool) {
 	}
 	switch ev.Type {
 	case "planned_change":
+		t.nextPlan()
 		if ev.Change != nil {
 			switch ev.Change.Action {
 			case "create", "update", "delete":
@@ -141,7 +148,9 @@ func (t *terraform) line(b []byte) ([]byte, bool) {
 		}
 	case "change_summary":
 		if c := ev.Changes; c != nil && c.Operation == "plan" {
+			t.nextPlan()
 			t.summary = c.Add + c.Change + c.Remove
+			t.planEnded = true
 		}
 	case "apply_start", "apply_progress",
 		"provision_start", "provision_progress", "provision_complete", "provision_errored":
@@ -173,6 +182,19 @@ func (t *terraform) line(b []byte) ([]byte, bool) {
 		}
 	}
 	return out, true
+}
+
+// nextPlan starts the counts over when a plan comes after one that ended or
+// after an apply. What failed stays: the notification names it for the whole
+// run.
+func (t *terraform) nextPlan() {
+	if !t.planEnded && !t.applying {
+		return
+	}
+	t.planned, t.summary, t.done = 0, -1, 0
+	t.applying, t.planEnded = false, false
+	clear(t.running)
+	t.order = t.order[:0]
 }
 
 // speak records what a resource being applied said last.

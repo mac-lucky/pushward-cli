@@ -185,6 +185,45 @@ func TestTerraformDataSourceReads(t *testing.T) {
 	}
 }
 
+// A script that applies more than once starts each run's bar empty, with that
+// run's own total; a saved plan's apply, which plans nothing, keeps the total
+// of the plan run before it.
+func TestTerraformRunsBackToBack(t *testing.T) {
+	first, second := fixture(t, "terraform-apply-data.jsonl"), fixture(t, "terraform-apply.jsonl")
+	at := func(data []byte, n int) *progress {
+		t.Helper()
+		lines := bytes.SplitAfter(data, []byte("\n"))
+		_, log := feed(t, newTerraform(), false, bytes.Join(lines[:n], nil), 7)
+		_, _, p := log.snapshot()
+		return p
+	}
+	both := append(append([]byte(nil), first...), second...)
+	n := bytes.Count(first, []byte("\n"))
+	if p := at(both, n); p.done != 2 || p.total != 2 {
+		t.Errorf("first run: %+v", p)
+	}
+	if p := at(both, n+5); p.done != 0 || p.total != 0 || p.line != "Plan: 3 to add, 0 to change, 0 to destroy." {
+		t.Errorf("second run's plan: %+v", p)
+	}
+	if p := at(both, n+6); p.done != 0 || p.total != 3 {
+		t.Errorf("second run starts applying: %+v", p)
+	}
+	if p := at(both, bytes.Count(both, []byte("\n"))); p.done != 3 || p.total != 3 {
+		t.Errorf("second run done: %+v", p)
+	}
+
+	// terraform plan -out then terraform apply of that plan: the apply's
+	// stream has its version line and no plan.
+	lines := bytes.SplitAfter(second, []byte("\n"))
+	saved := bytes.Join(append(append(append([][]byte(nil), lines[:5]...), lines[0]), lines[5:]...), nil)
+	if p := at(saved, 7); p.done != 0 || p.total != 3 {
+		t.Errorf("saved plan starts applying: %+v", p)
+	}
+	if p := at(saved, bytes.Count(saved, []byte("\n"))); p.done != 3 || p.total != 3 {
+		t.Errorf("saved plan done: %+v", p)
+	}
+}
+
 // Output that is not in the format goes through as it is, and the card stays
 // the plain run's.
 func TestParsersFallBack(t *testing.T) {
