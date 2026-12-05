@@ -909,6 +909,27 @@ func TestStopAfterExit(t *testing.T) {
 	}
 }
 
+// Run leaves no descriptor open behind it: the ends of the command's output
+// it read are closed once it returns.
+func TestNoDescriptorLeft(t *testing.T) {
+	needShell(t)
+	open := func() int {
+		entries, err := os.ReadDir("/dev/fd")
+		if err != nil {
+			t.Skipf("no /dev/fd: %v", err)
+		}
+		return len(entries)
+	}
+	runWith(t, &fakeAPI{}, Options{}, nil, "sh", "-c", "echo warm-up")
+	before := open()
+	for range 3 {
+		runWith(t, &fakeAPI{}, Options{}, nil, "sh", "-c", "echo out; echo err >&2")
+	}
+	if after := open(); after > before {
+		t.Errorf("%d descriptors open after three runs, %d before", after, before)
+	}
+}
+
 func TestNoKeyWarnsOnce(t *testing.T) {
 	needShell(t)
 	r := runWith(t, nil, Options{}, nil, "sh", "-c", "echo hi; exit 4")

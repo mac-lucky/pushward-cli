@@ -268,7 +268,14 @@ func (r *Runner) Run(ctx context.Context, argv []string) int {
 	var pipes []pipe
 	var theirs []*os.File
 	stopResize := func() {}
-	defer func() { stopResize() }()
+	defer func() {
+		stopResize()
+		// Our ends of the output, the pumps done with them; the resizer
+		// used the terminal's until now.
+		for _, p := range pipes {
+			_ = p.r.Close()
+		}
+	}()
 	closeAll := func() {
 		for _, f := range theirs {
 			_ = f.Close()
