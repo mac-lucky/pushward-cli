@@ -86,6 +86,30 @@ func TestRunSealsNotification(t *testing.T) {
 	}
 }
 
+// Long lines of non-ASCII output still fit in a sealed failure notification:
+// its body is cut to what an encryption key can seal next to the title, so
+// it goes out rather than being dropped.
+func TestRunSealsLongNotification(t *testing.T) {
+	skipNoShell(t)
+	f, srv := newFake(t)
+	t.Setenv("PUSHWARD_E2E_KEY", testE2EKey)
+	runRoutes(f, "run-test")
+	// Five lines of 250 CJK characters, 3 bytes each.
+	line := strings.Repeat("\u65e5\u672c\u8a9e", 250/3)
+	r := runCLI(t, srv, nil, "", "run", "--slug", "run-test", "--", "sh", "-c", `for i in 1 2 3 4 5; do echo "$i $0"; done; exit 1`, line)
+	if r.code != 1 || strings.Contains(r.stderr, "pushward:") {
+		t.Fatalf("exit %d stderr %q", r.code, r.stderr)
+	}
+	sent := sentTo(f, "POST", "/notifications")
+	if len(sent) != 1 {
+		t.Fatalf("notifications %+v", sent)
+	}
+	m := openSent(t, testE2EKey, sent[0].Body)
+	if m.Title != "sh: Failed (exit 1)" || !strings.HasPrefix(m.Body, "1 "+line[:30]) {
+		t.Errorf("sealed %+v", m)
+	}
+}
+
 // No key, a PushWard that is down and one that refuses the key all leave the
 // command alone: it runs, its exit code stands, and one warning says why.
 func TestRunWithoutPushWard(t *testing.T) {

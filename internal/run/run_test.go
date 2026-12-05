@@ -15,8 +15,11 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/mac-lucky/pushward-cli/internal/api"
+	"github.com/mac-lucky/pushward-cli/internal/cardtext"
+	"github.com/mac-lucky/pushward-cli/internal/e2e"
 )
 
 // apiCall is one call the fake PushWard got.
@@ -318,6 +321,34 @@ func TestFailureNotifies(t *testing.T) {
 	runWith(t, f, Options{Notify: "always"}, nil, "sh", "-c", "echo fine")
 	if n := f.sent("createNotification"); len(n) != 1 || !strings.HasSuffix(n[0].body["title"].(string), ": Done") {
 		t.Errorf("--notify always on success: %+v", n)
+	}
+}
+
+// The notification's body fits what an encryption key can seal next to its
+// title, also when its lines are long non-ASCII text: cut further than
+// noticeBody, from the end like it, and no further than it has to be.
+func TestNoticeFitsSealed(t *testing.T) {
+	c := &card{opts: Options{Name: "backup.sh"}}
+	var lines []string
+	for i := range 5 {
+		lines = append(lines, fmt.Sprintf("%d %s", i, strings.Repeat("\u65e5", 190)))
+	}
+	full := strings.Join(lines, "\n")
+	n := c.notice(outcome{code: 1}, view{recent: lines})
+	title, body := n["title"].(string), n["body"].(string)
+	kept := utf8.RuneCountInString(body)
+	switch {
+	case !(e2e.Message{Title: title, Body: body}).Fits():
+		t.Errorf("%d bytes do not fit", len(body))
+	case body != cardtext.Cut(full, kept):
+		t.Errorf("not cut from the end: %q", body)
+	case (e2e.Message{Title: title, Body: cardtext.Cut(full, kept+1)}).Fits():
+		t.Errorf("cut to %d characters where %d fit", kept, kept+1)
+	}
+
+	lines = []string{strings.Repeat("x", 190), strings.Repeat("y", 190)}
+	if n = c.notice(outcome{code: 1}, view{recent: lines}); n["body"] != strings.Join(lines, "\n") {
+		t.Errorf("short body cut: %q", n["body"])
 	}
 }
 

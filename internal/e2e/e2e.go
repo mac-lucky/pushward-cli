@@ -185,13 +185,10 @@ func (k Key) Seal(m Message, random io.Reader) (string, error) {
 	if err := m.Validate(); err != nil {
 		return "", err
 	}
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(m); err != nil {
+	pt, err := m.plaintext()
+	if err != nil {
 		return "", err
 	}
-	pt := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
 	if r := len(pt) % padTo; r != 0 && envelopeLen(len(pt)+padTo-r) <= MaxEnvelope {
 		pt = append(pt, bytes.Repeat([]byte(" "), padTo-r)...)
 	}
@@ -206,6 +203,24 @@ func (k Key) Seal(m Message, random io.Reader) (string, error) {
 		return "", err
 	}
 	return k.seal(nonce, pt), nil
+}
+
+// plaintext is the JSON of m that Seal encrypts, before its padding.
+func (m Message) plaintext() ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(m); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
+}
+
+// Fits reports whether m is short enough to seal: its JSON is at most
+// MaxPlaintext bytes, and a character past ASCII takes two to four.
+func (m Message) Fits() bool {
+	pt, err := m.plaintext()
+	return err == nil && len(pt) <= MaxPlaintext
 }
 
 func (k Key) seal(nonce, plaintext []byte) string {

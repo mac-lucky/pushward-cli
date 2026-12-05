@@ -182,6 +182,24 @@ func TestSealRefuses(t *testing.T) {
 	}
 }
 
+// Fits says what Seal will take: JSON of MaxPlaintext bytes seals, one byte
+// more does not.
+func TestFits(t *testing.T) {
+	k := mustKey(t, strings.Repeat("ab", keySize))
+	overhead := len(`{"title":"t","body":""}`)
+	for n, want := range map[int]bool{MaxPlaintext - overhead: true, MaxPlaintext - overhead + 1: false} {
+		m := Message{Title: "t", Body: strings.Repeat("x", n)}
+		_, err := k.Seal(m, nil)
+		if m.Fits() != want || (err == nil) != want {
+			t.Errorf("%d bytes of body: Fits %v, Seal %v", n, m.Fits(), err)
+		}
+	}
+	// Characters past one byte count as their bytes.
+	if (Message{Title: "t", Body: strings.Repeat("\u65e5", 1000)}).Fits() {
+		t.Error("3000 bytes fit")
+	}
+}
+
 func TestEnvelopeLimits(t *testing.T) {
 	if envelopeLen(MaxPlaintext) != MaxEnvelope || envelopeLen(MaxPlaintext+1) <= MaxEnvelope {
 		t.Errorf("MaxPlaintext %d gives %d characters", MaxPlaintext, envelopeLen(MaxPlaintext))

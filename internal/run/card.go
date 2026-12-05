@@ -8,12 +8,15 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/mac-lucky/pushward-cli/internal/api"
 	"github.com/mac-lucky/pushward-cli/internal/cardtext"
+	"github.com/mac-lucky/pushward-cli/internal/e2e"
 )
 
 const (
@@ -331,12 +334,13 @@ func (c *card) notice(o outcome, v view) map[string]any {
 	for _, l := range v.recent {
 		add(l)
 	}
-	body := cardtext.Cut(strings.Join(lines, "\n"), noticeBody)
+	title := cardtext.Cut(c.opts.Name+": "+text, maxState)
+	body := sealable(title, cardtext.Cut(strings.Join(lines, "\n"), noticeBody))
 	if body == "" {
 		body = "Ran for " + o.took.Round(time.Second).String() + "."
 	}
 	n := map[string]any{
-		"title":     cardtext.Cut(c.opts.Name+": "+text, maxState),
+		"title":     title,
 		"body":      body,
 		"level":     "active",
 		"thread_id": threadID,
@@ -345,6 +349,24 @@ func (c *card) notice(o outcome, v view) map[string]any {
 		n["collapse_id"] = c.opts.Slug
 	}
 	return n
+}
+
+// sealable cuts body further, when it has to, to what an encryption key can
+// seal next to title. noticeBody counts characters, and long lines of
+// non-ASCII text take up to four bytes each: past e2e.MaxPlaintext bytes the
+// notification would not go out at all.
+func sealable(title, body string) string {
+	fits := func(n int) bool { return e2e.Message{Title: title, Body: cardtext.Cut(body, n)}.Fits() }
+	n := utf8.RuneCountInString(body)
+	if fits(n) {
+		return body
+	}
+	// The first cut that does not fit; the one before it is the longest
+	// that does.
+	if k := sort.Search(n, func(k int) bool { return !fits(k) }); k > 0 {
+		return cardtext.Cut(body, k-1)
+	}
+	return ""
 }
 
 // refused records a call that failed: the user hears of the first one, and a
