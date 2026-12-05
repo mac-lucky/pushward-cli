@@ -82,7 +82,8 @@ func lastOf(lines []string) string {
 }
 
 // view is what the card shows of the output: the latest line, the last few
-// finished ones and what a progress parser read. Empty with --no-output.
+// lines (the finished ones, then the one still being written) and what a
+// progress parser read. Empty with --no-output.
 type view struct {
 	line   string
 	recent []string
@@ -94,16 +95,17 @@ func (c *card) view() view {
 		return view{}
 	}
 	line, recent, p := c.log.snapshot()
+	if line != "" && (len(recent) == 0 || recent[len(recent)-1] != line) {
+		// The line being written, often the error a failed command ends
+		// on, masked with the lines before it.
+		recent = append(recent, line)
+	}
 	masked := maskLines(recent)
 	switch {
 	case p != nil:
 		line = p.line
-	case line == "":
-	case len(recent) > 0 && recent[len(recent)-1] == line:
+	case line != "":
 		line = lastOf(masked)
-	default:
-		// The line being written, masked with the lines before it.
-		line = lastOf(maskLines(append(recent, line)))
 	}
 	return view{line: shown(line, maxState), recent: masked, p: p}
 }

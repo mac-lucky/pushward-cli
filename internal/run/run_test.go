@@ -324,6 +324,30 @@ func TestFailureNotifies(t *testing.T) {
 	}
 }
 
+// The notification quotes the line the command was still writing when it
+// ended, often the error the card shows, masked and cut like the lines before
+// it, and once when it is the last finished line too.
+func TestNoticeQuotesLineBeingWritten(t *testing.T) {
+	needShell(t)
+	long := strings.Repeat("z", 3*noticeLine)
+	for name, tc := range map[string]struct{ script, body string }{
+		"unfinished": {`echo copying; printf 'Error: PUSHWARD_API_TOKEN=hlk_abcdefgh12345678 refused'; exit 3`,
+			"copying\nError: PUSHWARD_API_TOKEN=*** refused"},
+		"redrawn":  {`echo copying; printf 'upload 10%%\rupload 40%%'; exit 3`, "copying\nupload 40%"},
+		"long":     {`echo copying; printf ` + long + `; exit 3`, "copying\n" + cardtext.Cut(long, noticeLine)},
+		"finished": {`echo copying; echo 'Error: disk full'; exit 3`, "copying\nError: disk full"},
+		"repeated": {`echo 'Error: disk full'; printf 'Error: disk full'; exit 3`, "Error: disk full"},
+	} {
+		f := &fakeAPI{}
+		if r := runWith(t, f, Options{Slug: "s"}, nil, "sh", "-c", tc.script); r.code != 3 {
+			t.Fatalf("%s: exit %d", name, r.code)
+		}
+		if n := f.sent("createNotification"); len(n) != 1 || n[0].body["body"] != tc.body {
+			t.Errorf("%s: notifications %+v, want body %q", name, n, tc.body)
+		}
+	}
+}
+
 // The notification's body fits what an encryption key can seal next to its
 // title, also when its lines are long non-ASCII text: cut further than
 // noticeBody, from the end like it, and no further than it has to be.

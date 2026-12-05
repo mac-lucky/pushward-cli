@@ -19,7 +19,8 @@ const (
 	// maxLine bounds a line a progress parser collects. A longer one goes
 	// through as it is and is not parsed.
 	maxLine = 1 << 20
-	// recentLines is how many finished lines a notification quotes.
+	// recentLines is how many finished lines a notification quotes, before
+	// the one still being written.
 	recentLines = 5
 )
 
