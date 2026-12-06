@@ -1,8 +1,8 @@
 // Package run runs a command and shows it as a Live Activity from start to
 // exit: the elapsed time, the last line of output, and how it ended, with a
-// notification when it fails. Terraform's and OpenTofu's -json output and
-// packer's -machine-readable output are read for a progress bar and what
-// failed.
+// notification when it fails. Terraform's and OpenTofu's -json output,
+// packer's -machine-readable output and vagrant's are read for a progress
+// bar or steps and what failed.
 //
 // The command comes first: it starts before any call to PushWard, its exit
 // code is pushward's, and a PushWard that is slow, down or refusing costs at
@@ -46,8 +46,17 @@ type Options struct {
 	// counts against the quota: the create, the start, the updates and the
 	// end. One is always kept back for the end.
 	MaxUpdates int
-	// Progress is auto, off, terraform or packer.
+	// Progress is auto, off, terraform, packer or vagrant.
 	Progress string
+	// Template is the card's template: auto, countdown, generic or steps.
+	// CheckTemplate says whether the command can have it.
+	Template string
+	// Step and Steps declare the run as step Step of Steps (1 <= Step <=
+	// Steps <= MaxSteps) of the card on Slug, which one run per step
+	// shares; StepLabels, when set, names each of the Steps. Step is 0
+	// when the run declares none.
+	Step, Steps int
+	StepLabels  []string
 	// Raw prints a parsed stream as it is instead of its human text; nil
 	// does so when stdout is not a terminal, for jq or a file.
 	Raw *bool
@@ -198,6 +207,9 @@ func (o Options) withDefaults() Options {
 	}
 	if o.Progress == "" {
 		o.Progress = "auto"
+	}
+	if o.Template == "" {
+		o.Template = "auto"
 	}
 	return o
 }

@@ -3,6 +3,7 @@ package run
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"os"
 	"strings"
 
 	"github.com/mac-lucky/pushward-cli/internal/cardtext"
@@ -61,23 +62,50 @@ func DefaultSlug(argv []string) string {
 	return "run-" + tool.String() + "-" + hex.EncodeToString(b)
 }
 
-// chooseParser picks the progress parser for argv: mode names one, off none,
-// and auto the one the command turns on (terraform or tofu with -json,
-// packer with -machine-readable).
-func chooseParser(mode string, argv []string) parser {
+// toolKind is what a run's output is read as.
+type toolKind int
+
+const (
+	toolPlain toolKind = iota
+	toolTerraform
+	toolPacker
+	toolVagrant
+)
+
+// toolOf is the tool argv is read as: mode names one, off none, and auto the
+// one the command turns on (terraform or tofu with -json, packer with
+// -machine-readable) or is (vagrant).
+func toolOf(mode string, argv []string) toolKind {
 	switch mode {
 	case "off":
-		return nil
+		return toolPlain
 	case "terraform":
-		return newTerraform()
+		return toolTerraform
 	case "packer":
-		return newPacker()
+		return toolPacker
+	case "vagrant":
+		return toolVagrant
 	}
 	switch tool := strings.ToLower(baseName(argv[0])); {
 	case (tool == "terraform" || tool == "tofu") && tfJSON(argv[1:]):
-		return newTerraform()
+		return toolTerraform
 	case tool == "packer" && packerMachine(argv[1:]):
+		return toolPacker
+	case tool == "vagrant":
+		return toolVagrant
+	}
+	return toolPlain
+}
+
+// chooseParser picks the progress parser for argv, as toolOf reads it.
+func chooseParser(mode string, argv []string) parser {
+	switch toolOf(mode, argv) {
+	case toolTerraform:
+		return newTerraform()
+	case toolPacker:
 		return newPacker()
+	case toolVagrant:
+		return newVagrant(argv[1:], os.Getenv)
 	}
 	return nil
 }

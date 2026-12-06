@@ -110,18 +110,20 @@ func lastOf(lines []string) string {
 
 // view is what the card shows of the output: the latest line, the last few
 // lines (the finished ones, then the one still being written) and what a
-// progress parser read. Empty with --no-output.
+// progress parser read. With --no-output only n, the parser's counts with no
+// text, which a steps card moves through; there is no bar then.
 type view struct {
 	line   string
 	recent []string
 	p      *progress
+	n      *progress
 }
 
 func (c *card) view() view {
-	if c.opts.NoOutput {
-		return view{}
-	}
 	line, recent, p := c.log.snapshot()
+	if c.opts.NoOutput {
+		return view{n: p.counts()}
+	}
 	if line != "" && (len(recent) == 0 || recent[len(recent)-1] != line) {
 		// The line being written, often the error a failed command ends
 		// on, masked with the lines before it.
@@ -129,25 +131,23 @@ func (c *card) view() view {
 	}
 	masked := maskLines(recent)
 	switch {
-	case p != nil:
+	case p != nil && !p.fromLog:
 		line = p.line
 	case line != "":
 		line = lastOf(masked)
 	}
-	return view{line: shown(line, maxState), recent: masked, p: p}
+	return view{line: shown(line, maxState), recent: masked, p: p, n: p.counts()}
 }
 
 func (v view) bar() bool { return v.p != nil && v.p.total > 0 }
 
-func (v view) count(done int) string {
-	return fmt.Sprintf("%d of %d %s", done, v.p.total, v.p.unit)
-}
+func (v view) count(done int) string { return v.p.count(done) }
 
 // running is the card's content while the command runs. A plain run is a
 // timer counting up: the device draws the elapsed time from the start the
 // server stamps, so no update is spent on it. Once a parser knows how many
 // resources a run applies, the card turns generic, the template with a bar;
-// it has no clock.
+// it has no clock. A steps card (shape) has none either.
 //
 // The server merges an update into what the card had, so what an earlier run
 // on the same --slug left (its colour, its last line as the subtitle) is
@@ -158,7 +158,10 @@ func (c *card) running() map[string]any {
 	if state == "" {
 		state = "Running"
 	}
-	if v.bar() {
+	switch c.shape(v) {
+	case "steps":
+		return c.runningSteps(v, state)
+	case "generic":
 		return map[string]any{
 			"template":     "generic",
 			"progress":     min(float64(v.p.done)/float64(v.p.total), 1),
@@ -305,15 +308,22 @@ func (c *card) due(live context.Context, pending bool) bool {
 }
 
 // worthSending reports whether next differs from last in a way worth an
-// update. On the plain card any change is: it shows the latest line. On a bar
-// a change of template is, a move of a tenth of the total or more, and
-// reaching the end; the resource it names changes all the time, and waits
-// for the bar.
+// update. On the plain card any change is: it shows the latest line, and so
+// do steps cards that have no bar inside. On a bar a change of template is, a
+// move of a tenth of the total or more, and reaching the end; the resource it
+// names changes all the time, and waits for the bar. Terraform's steps card,
+// the one with weights, fills its Apply step like that bar, and a change of
+// step is worth an update too.
 func worthSending(next, last map[string]any) bool {
 	if last == nil || next["template"] != last["template"] {
 		return true
 	}
-	if next["template"] != "generic" {
+	switch {
+	case next["template"] == "steps" && next["step_weights"] != nil:
+		if next["current_step"] != last["current_step"] {
+			return true
+		}
+	case next["template"] != "generic":
 		return !sameJSON(next, last)
 	}
 	p, _ := next["progress"].(float64)
@@ -411,9 +421,13 @@ func (c *card) finish(ctx context.Context, o outcome) {
 	var wg sync.WaitGroup
 	switch {
 	case c.up && c.spend(0):
+		body, what := map[string]any{"state": "ended", "content": c.final(o, v)}, "the Live Activity did not end"
+		if c.between(o) {
+			body, what = map[string]any{"content": c.stepDone(v)}, "the Live Activity stopped updating"
+		}
 		wg.Go(func() {
-			if err := c.send(ctx, "updateActivity", c.params(), map[string]any{"state": "ended", "content": c.final(o, v)}); err != nil {
-				c.refused("the Live Activity did not end", err)
+			if err := c.send(ctx, "updateActivity", c.params(), body); err != nil {
+				c.refused(what, err)
 			}
 		})
 	case c.cut:
@@ -436,16 +450,21 @@ func (c *card) finish(ctx context.Context, o outcome) {
 // outcome's icon and colour and the subtitle: an ended timer draws a green
 // check and "Ended" on iOS, and no subtitle, whatever the outcome. The bar
 // stays as far as the run got, a card that had none ends full, and with no
-// timer the state says how long the run took.
+// timer the state says how long the run took. A steps card ends as a steps
+// card (endSteps).
 func (c *card) final(o outcome, v view) map[string]any {
 	text, icon, color := o.style()
-	content := map[string]any{"state": text, "icon": icon, "accent_color": color}
 	sub := ""
 	if !o.success() && v.p != nil && len(v.p.failures) > 0 {
 		sub = v.p.failures[0]
 	}
+	shape := c.shape(v)
+	if shape == "steps" {
+		return c.endSteps(o, v, sub)
+	}
+	content := map[string]any{"state": text, "icon": icon, "accent_color": color}
 	switch {
-	case v.bar():
+	case shape == "generic":
 		done := v.p.done
 		if o.success() {
 			done = v.p.total
@@ -474,7 +493,12 @@ func (c *card) final(o outcome, v view) map[string]any {
 	return content
 }
 
+// wantsNotice reports whether the run's end sends a notification: none for a
+// declared step with more to come, which ends nothing.
 func (c *card) wantsNotice(o outcome) bool {
+	if c.between(o) {
+		return false
+	}
 	switch c.opts.Notify {
 	case "always":
 		return true

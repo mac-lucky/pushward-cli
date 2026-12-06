@@ -31,7 +31,9 @@ type outputLog struct {
 	mu     sync.Mutex
 	line   string
 	recent []string
-	parse  parser
+	// parse reads the progress, from stdout's lines in its format and, for
+	// a lineWatcher, from every line printed.
+	parse parser
 	// keys masks a private key printed line by line, which the masking of
 	// the card's text, a few lines at a time, would miss once its BEGIN line
 	// is out of sight.
@@ -46,6 +48,9 @@ func newOutputLog() *outputLog {
 
 func (l *outputLog) finished(s string) {
 	s = l.keys.Line(s)
+	if w, ok := l.parse.(lineWatcher); ok {
+		w.printed(s)
+	}
 	l.line = s
 	if s == cardtext.Masked && len(l.recent) > 0 && l.recent[len(l.recent)-1] == s {
 		// One *** stands for the whole key.

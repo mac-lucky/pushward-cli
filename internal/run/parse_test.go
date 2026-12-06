@@ -3,6 +3,7 @@ package run
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,7 +21,19 @@ import (
 // -json after the apply, and terraform apply -json without -auto-approve.
 // The -data runs and the plan -json runs use the terraform-data
 // configuration: a data source read during the plan and one that waits on a
-// resource, so it is read while applying.
+// resource, so it is read while applying. Then, in Docker:
+//
+//	terraform apply -auto-approve -json -parallelism=2   (Terraform 1.14.9)
+//	packer build -machine-readable .                     (Packer 1.16.3, docker plugin 1.1.2)
+//	vagrant up --provider=docker                         (Vagrant 2.3.8, the docker provider)
+//
+// terraform-nodes and terraform-nodes-fail: six resources whose local-exec
+// sleeps 12s, one failing; terraform-planfail reads an undeclared variable.
+// packer-docker: the docker builder, two shell provisioners and a docker-tag
+// post-processor; -fail's second provisioner exits 1. vagrant: one machine
+// (vagrant-up-one), three one after another (--no-parallel, -seq), side by
+// side (-parallel), side by side with --machine-readable (-mr), and three
+// one after another whose second image does not exist (-fail, -fail-mr).
 
 func fixture(t *testing.T, name string) []byte {
 	t.Helper()
@@ -274,5 +287,131 @@ func TestPackerFixtures(t *testing.T) {
 
 	if out, _ := feed(t, newPacker(), true, fail, 13); out != string(fail) {
 		t.Errorf("--raw printed %q", out)
+	}
+}
+
+func TestVagrantFixtures(t *testing.T) {
+	for _, tc := range []struct {
+		file, args  string
+		done, total int
+		failures    []string
+	}{
+		{"vagrant-up-one.txt", "up --provider=docker", 0, 0, nil},
+		{"vagrant-up-seq.txt", "up --provider=docker --no-parallel", 2, 3, nil},
+		// Side by side, nothing in the text says a machine is up.
+		{"vagrant-up-parallel.txt", "up --provider=docker", 0, 0, nil},
+		{"vagrant-up-mr.csv", "up --provider=docker --machine-readable", 3, 3, nil},
+		{"vagrant-up-fail.txt", "up --provider=docker --no-parallel", 1, 3,
+			[]string{"db: A Docker command executed by Vagrant didn't complete successfully!"}},
+		{"vagrant-up-fail-mr.csv", "up --provider=docker --no-parallel --machine-readable", 1, 3,
+			[]string{"db: A Docker command executed by Vagrant didn't complete successfully!"}},
+	} {
+		data := fixture(t, tc.file)
+		csv := strings.HasSuffix(tc.file, ".csv")
+		for _, raw := range []bool{false, true} {
+			for _, n := range []int{len(data), 7} {
+				out, log := feed(t, newVagrant(strings.Fields(tc.args), nil), raw, data, n)
+				switch {
+				case raw || !csv:
+					// The text, or with --raw the CSV, goes through as it is.
+					if out != string(data) {
+						t.Errorf("%s raw=%v chunk %d: printed\n%s", tc.file, raw, n, out)
+					}
+				case strings.Contains(out, ",ui,") || strings.Contains(out, "VAGRANT_COMMA") || !strings.Contains(out, "==> web: Creating the container...\n"):
+					t.Errorf("%s chunk %d: printed\n%s", tc.file, n, out)
+				}
+				_, recent, p := log.snapshot()
+				if p == nil || !p.fromLog || p.done != tc.done || p.total != tc.total || strings.Join(p.failures, "|") != strings.Join(tc.failures, "|") {
+					t.Errorf("%s raw=%v chunk %d: progress %+v", tc.file, raw, n, p)
+				}
+				if len(recent) == 0 || strings.Contains(recent[len(recent)-1], ",ui,") {
+					t.Errorf("%s raw=%v: recent %q", tc.file, raw, recent)
+				}
+			}
+		}
+	}
+}
+
+// vagrant up names its machines before it starts the first: the count is
+// there once a line that is not one of those comes, and grows as the next
+// machine speaks when they come up one after another.
+func TestVagrantCount(t *testing.T) {
+	at := func(file, args string, n int) *progress {
+		t.Helper()
+		_, log := feed(t, newVagrant(strings.Fields(args), nil), false, upTo(t, file, n), 1<<20)
+		_, _, p := log.snapshot()
+		return p
+	}
+	const seq = "up --provider=docker --no-parallel"
+	for _, tc := range []struct {
+		n, done, total int
+	}{
+		{2, 0, 0}, // still naming machines
+		{3, 0, 0}, // the third, which may not be the last
+		{4, 0, 3}, // web speaks: three machines
+		{11, 0, 3},
+		{12, 1, 3}, // db speaks: web is up
+		{20, 2, 3}, // cache speaks
+	} {
+		if p := at("vagrant-up-seq.txt", seq, tc.n); p.done != tc.done || p.total != tc.total {
+			t.Errorf("after %d lines: %d of %d, want %d of %d", tc.n, p.done, p.total, tc.done, tc.total)
+		}
+	}
+	// A provider that brings up one machine at a time needs no flag; one
+	// that may not, like docker, does.
+	virtualbox := strings.ReplaceAll(string(fixture(t, "vagrant-up-seq.txt")), "'docker' provider", "'virtualbox' provider")
+	_, log := feed(t, newVagrant([]string{"up"}, nil), false, []byte(virtualbox), 64)
+	if _, _, p := log.snapshot(); p.done != 2 || p.total != 3 {
+		t.Errorf("virtualbox: %+v", p)
+	}
+	if p := at("vagrant-up-seq.txt", "up", 20); p.total != 0 {
+		t.Errorf("docker without --no-parallel: %+v", p)
+	}
+	env := func(k string) string {
+		if k == "VAGRANT_NO_PARALLEL" {
+			return "1"
+		}
+		return ""
+	}
+	_, log = feed(t, newVagrant([]string{"up"}, env), false, fixture(t, "vagrant-up-seq.txt"), 64)
+	if _, _, p := log.snapshot(); p.total != 3 {
+		t.Errorf("VAGRANT_NO_PARALLEL: %+v", p)
+	}
+	// Past what a card takes, the timer stays.
+	var many strings.Builder
+	for i := range MaxSteps + 1 {
+		fmt.Fprintf(&many, "Bringing machine 'm%d' up with 'docker' provider...\n", i)
+	}
+	many.WriteString("==> m0: Creating the container...\n")
+	_, log = feed(t, newVagrant([]string{"up", "--no-parallel"}, nil), false, []byte(many.String()), 64)
+	if _, _, p := log.snapshot(); p.total != 0 {
+		t.Errorf("%d machines: %+v", MaxSteps+1, p)
+	}
+}
+
+// The failure names the machine and the first sentence of vagrant's error,
+// joined across vagrant's line wraps; noise after it, and a stray line a
+// machine spoke after, are not it.
+func TestVagrantError(t *testing.T) {
+	for name, tc := range map[string]struct {
+		in, want string
+	}{
+		"wrapped": {
+			"Bringing machine 'default' up with 'virtualbox' provider...\n==> default: Box 'nope' could not be found. Attempting to find and install...\n" +
+				"The box 'nope' could not be found or\ncould not be accessed in the remote catalog. If this is a private\nbox on HashiCorp's Vagrant Cloud, please verify you're logged in via\n",
+			"default: The box 'nope' could not be found or could not be accessed in the remote catalog.",
+		},
+		"the last block": {
+			"==> web: Running provisioner: shell...\nsome tool's own line\n==> web: Machine booted and ready!\nVagrant timed out while waiting for the machine to boot.\n",
+			"web: Vagrant timed out while waiting for the machine to boot.",
+		},
+		"before any machine": {"There are errors in the configuration of this machine. Please fix\nthe following errors and try again:\n", ""},
+		"no sentence":        {"==> db: Starting...\nfailed with\nno end\n", "db: failed with no end"},
+	} {
+		_, log := feed(t, newVagrant(nil, nil), false, []byte(tc.in), 5)
+		_, _, p := log.snapshot()
+		if got := strings.Join(p.failures, "|"); got != tc.want {
+			t.Errorf("%s: %q, want %q", name, got, tc.want)
+		}
 	}
 }

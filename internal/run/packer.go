@@ -8,12 +8,15 @@ import (
 // packer reads packer's -machine-readable output: comma-separated lines of
 // timestamp, target, type and data, the human text in the data of the ui
 // lines. It gives no count of the steps a build has ahead, so the card shows
-// no bar for it, only the latest message.
+// no bar for it, only the latest message. Its steps card has three fixed
+// steps instead: Build, Provision and Export.
 type packer struct {
 	seen   bool
 	last   string
 	builds []string
 	why    map[string]string
+	// phase is the furthest of the three steps a build reached, from 1.
+	phase int
 }
 
 func newPacker() *packer {
@@ -40,6 +43,7 @@ func (p *packer) line(b []byte) ([]byte, bool) {
 		text = packerText(text)
 		if l := firstLine(text); l != "" {
 			p.last = trimPrefixes(l, "==> ", "--> ")
+			p.phase = max(p.phase, packerPhase(l))
 		}
 		if m := buildErrored.FindStringSubmatch(firstLine(text)); level == "error" && m != nil {
 			p.failed(m[1], m[2])
@@ -53,6 +57,26 @@ func (p *packer) line(b []byte) ([]byte, bool) {
 	// The other lines are data for scripts; packer's ui lines say the same
 	// in words.
 	return nil, true
+}
+
+// packerPhase is the step a line of packer's starts, 0 for none. Provision
+// starts when the communicator connects (SSH, WinRM, docker) or, for a
+// build without one, when a provisioner starts; Export at the first
+// post-processor. packer prints nothing between the provisioners and the
+// post-processors, so stopping the machine and converting its disk count to
+// Provision.
+func packerPhase(l string) int {
+	switch {
+	case strings.Contains(l, "Running post-processor:"):
+		return 3
+	case strings.Contains(l, "Connected to SSH!"),
+		strings.Contains(l, "Connected to WinRM!"),
+		strings.Contains(l, "communicator to connect"),
+		strings.Contains(l, "Provisioning with "),
+		strings.Contains(l, "Running local shell script:"):
+		return 2
+	}
+	return 0
 }
 
 func (p *packer) failed(build, why string) {
@@ -74,7 +98,7 @@ func (p *packer) progress() *progress {
 	if !p.seen {
 		return nil
 	}
-	pr := &progress{line: p.last}
+	pr := &progress{line: p.last, phase: max(p.phase, 1)}
 	for _, b := range p.builds {
 		s := "Failed build " + b
 		if why := p.why[b]; why != "" {

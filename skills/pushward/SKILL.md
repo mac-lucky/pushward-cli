@@ -20,7 +20,8 @@ Not installed: `brew install mac-lucky/tap/pushward`, or
 Everything below works on 1.2.0 and later; the organization target flags need 1.3.0 (1.5.0
 on widgets), encryption and `--ack` need 1.4.0, and `--snooze`, `notification answers` and
 `notification retract` need 1.8.0. `--open-url-on-tap` needs 1.15.0, `pushward mute` 1.16.0,
-and `pushward code` and the widget flags `--segments` and `--check` 1.17.0.
+and `pushward code` and the widget flags `--segments` and `--check` 1.17.0. `pushward run` needs
+1.19.0, and its `--template` and `--step` 1.20.0.
 
 `auth status` exiting 3 means no usable key. The user has to fix that themselves, in their own
 terminal: `pushward auth login` prompts for the `hlk_` integration key from the app's
@@ -201,6 +202,15 @@ pushward activity end agent-auth-refactor --status success --text "Merged as 3f2
 - Use `generic` with `--progress 0.4` for one long job with a known fraction, `steps` for a
   sequence, `queue` for several jobs running side by side. The other templates and their
   fields: [references/live-activities.md](references/live-activities.md).
+- A long command the user asked you to run (a build, `terraform apply -json`, `vagrant up`) can
+  show itself instead: `pushward run` runs it with a card until it exits and keeps its exit
+  code. It picks the card for the tool; `--template steps` gives Terraform Plan and Apply, Packer
+  Build, Provision and Export. A sequence of commands becomes steps on one card, one run each:
+
+```sh
+pushward run --slug agent-release --step 1/2 --step-labels Build,Deploy -- make build
+pushward run --slug agent-release --step 2/2 --step-labels Build,Deploy -- make deploy
+```
 
 ## Widgets, schedules, email
 

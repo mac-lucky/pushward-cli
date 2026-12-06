@@ -1,0 +1,23 @@
+1796549127,,ui,say,==> docker.debian: Creating a temporary directory for sharing data...
+1796549127,,ui,say,==> docker.debian: Pulling Docker image: debian:trixie-slim
+1796549128,,ui,say,==> docker.debian: trixie-slim: Pulling from library/debian
+1796549128,,ui,say,==> docker.debian: Digest: sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+1796549128,,ui,say,==> docker.debian: Status: Image is up to date for debian:trixie-slim
+1796549128,,ui,say,==> docker.debian: docker.io/library/debian:trixie-slim
+1796549128,,ui,say,==> docker.debian: Starting docker container...
+1796549128,,ui,say,==> docker.debian: Run command: docker run -v /root/.config/packer/tmp1646746529:/packer-files -d -i -t --entrypoint=/bin/sh -- debian:trixie-slim
+1796549129,,ui,say,==> docker.debian: Container ID: a961c0f0888988230cfd4ec2e378f802eac877dc60fa0b5a277e6ccddcd4c846
+1796549129,,ui,say,==> docker.debian: Using docker communicator to connect: 192.168.215.4
+1796549129,,ui,say,==> docker.debian: Provisioning with shell script: /tmp/packer-shell869689380
+1796549129,,ui,say,==> docker.debian: Installing packages
+1796549131,,ui,say,==> docker.debian: Provisioning with shell script: /tmp/packer-shell1943092129
+1796549131,,ui,say,==> docker.debian: Hardening SSH
+1796549131,,ui,say,==> docker.debian: Provisioning step had errors: Running the cleanup provisioner%!(PACKER_COMMA) if present...
+1796549131,,ui,say,==> docker.debian: Killing the container: a961c0f0888988230cfd4ec2e378f802eac877dc60fa0b5a277e6ccddcd4c846
+1796549133,,ui,error,Build 'docker.debian' errored after 5 seconds 797 milliseconds: Script exited with non-zero exit status: 1. Allowed exit codes are: [0]
+1796549133,,ui,say,\n==> Wait completed after 5 seconds 797 milliseconds
+1796549133,,error-count,1
+1796549133,,ui,error,\n==> Some builds didn't complete successfully and had errors:
+1796549133,docker.debian,error,Script exited with non-zero exit status: 1. Allowed exit codes are: [0]
+1796549133,,ui,error,--> docker.debian: Script exited with non-zero exit status: 1. Allowed exit codes are: [0]
+1796549133,,ui,say,\n==> Builds finished but no artifacts were created.

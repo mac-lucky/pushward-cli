@@ -1,9 +1,11 @@
 package cmd
 
 import (
+	"encoding/json"
 	"net/http/httptest"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -171,9 +173,121 @@ func TestRunUsage(t *testing.T) {
 		"every 1s":      {"run", "--every", "1s", "--", "true"},
 		"max-updates 2": {"run", "--max-updates", "2", "--", "true"},
 		"bad slug":      {"run", "--slug", "no spaces", "--", "true"},
+		"bad template":  {"run", "--template", "bar", "--", "true"},
+		// A template the command cannot draw, before it starts.
+		"generic packer":       {"run", "--template", "generic", "--", "packer", "build", "-machine-readable", "."},
+		"generic plain":        {"run", "--template", "generic", "--", "true"},
+		"steps plain":          {"run", "--template", "steps", "--", "true"},
+		"steps progress off":   {"run", "--template", "steps", "--progress", "off", "--", "terraform", "apply", "-json"},
+		"generic progress off": {"run", "--template", "generic", "--progress", "off", "--", "vagrant", "up"},
+		"step no slug":         {"run", "--step", "1/2", "--", "true"},
+		"step no total":        {"run", "--slug", "s", "--step", "1", "--", "true"},
+		"step zero":            {"run", "--slug", "s", "--step", "0/2", "--", "true"},
+		"step past total":      {"run", "--slug", "s", "--step", "3/2", "--", "true"},
+		"step over 64":         {"run", "--slug", "s", "--step", "1/65", "--", "true"},
+		"step not a number":    {"run", "--slug", "s", "--step", "a/b", "--", "true"},
+		"step countdown":       {"run", "--slug", "s", "--step", "1/2", "--template", "countdown", "--", "true"},
+		"step generic":         {"run", "--slug", "s", "--step", "1/2", "--template", "generic", "--", "true"},
+		"labels no step":       {"run", "--slug", "s", "--step-labels", "a,b", "--", "true"},
+		"labels short":         {"run", "--slug", "s", "--step", "1/3", "--step-labels", "a,b", "--", "true"},
+		"labels long":          {"run", "--slug", "s", "--step", "1/3", "--step-labels", "a,b,c,d", "--", "true"},
+		"label too long":       {"run", "--slug", "s", "--step", "1/2", "--step-labels", "a," + strings.Repeat("x", 33), "--", "true"},
 	} {
 		if r := runCLI(t, srv, nil, "", argv...); r.code != ExitUsage {
 			t.Errorf("%s: exit %d stderr %q", name, r.code, r.stderr)
 		}
+	}
+	// The command never started: a usage error says why, and nothing else.
+	r := runCLI(t, srv, nil, "", "run", "--template", "generic", "--", "sh", "-c", "echo ran")
+	if r.stdout != "" || !strings.Contains(r.stderr, "--template generic: sh gives no count; use auto or countdown") {
+		t.Errorf("stdout %q stderr %q", r.stdout, r.stderr)
+	}
+	r = runCLI(t, srv, nil, "", "run", "--step", "1/2", "--", "sh", "-c", "echo ran")
+	if r.stdout != "" || !strings.Contains(r.stderr, "--step needs --slug") {
+		t.Errorf("stdout %q stderr %q", r.stdout, r.stderr)
+	}
+	r = runCLI(t, srv, nil, "", "run", "--slug", "s", "--step", "1/3", "--step-labels", "a,b", "--", "sh", "-c", "echo ran")
+	if r.stdout != "" || !strings.Contains(r.stderr, "--step-labels: want 3 labels, one per step, got 2") {
+		t.Errorf("stdout %q stderr %q", r.stdout, r.stderr)
+	}
+}
+
+// Every template a tool can draw runs, the explicit ones and auto.
+func TestRunTemplates(t *testing.T) {
+	skipNoShell(t)
+	f, srv := newFake(t)
+	runRoutes(f, "run-test")
+	for _, argv := range [][]string{
+		{"--template", "countdown", "--", "sh", "-c", "exit 0"},
+		{"--template", "auto", "--", "sh", "-c", "exit 0"},
+		{"--template", "generic", "--progress", "terraform", "--", "sh", "-c", "exit 0"},
+		{"--template", "steps", "--progress", "terraform", "--", "sh", "-c", "exit 0"},
+		{"--template", "steps", "--progress", "packer", "--", "sh", "-c", "exit 0"},
+		{"--template", "generic", "--progress", "vagrant", "--", "sh", "-c", "exit 0"},
+		{"--template", "steps", "--progress", "vagrant", "--", "sh", "-c", "exit 0"},
+		{"--template", "steps", "--step", "1/1", "--", "sh", "-c", "exit 0"},
+	} {
+		f.mu.Lock()
+		f.calls = nil
+		f.mu.Unlock()
+		if r := runCLI(t, srv, nil, "", append([]string{"run", "--slug", "run-test"}, argv...)...); r.code != 0 || len(sentTo(f, "PATCH", "/activities/run-test")) != 2 {
+			t.Errorf("%v: exit %d stderr %q", argv, r.code, r.stderr)
+		}
+	}
+}
+
+// Declared steps across two runs on one slug, against a PushWard that keeps
+// the card as the server does: step 1 leaves it ongoing at Build, done;
+// step 2 ends it green.
+func TestRunDeclaredSteps(t *testing.T) {
+	skipNoShell(t)
+	f, srv := newFake(t)
+	var mu sync.Mutex
+	card, state := map[string]any{}, ""
+	kept := func() (string, string) {
+		mu.Lock()
+		defer mu.Unlock()
+		b, _ := json.Marshal(card)
+		return state, string(b)
+	}
+	f.reply("POST /activities", 201, `{"slug":"release","state":"ongoing"}`)
+	f.reply("POST /notifications", 201, `{"id":7}`)
+	f.routes["PATCH /activities/release"] = func(c call) (int, string) {
+		mu.Lock()
+		defer mu.Unlock()
+		if s, ok := c.Body["state"].(string); ok {
+			state = s
+		}
+		content, _ := c.Body["content"].(map[string]any)
+		for k, v := range content {
+			if v == nil {
+				delete(card, k)
+			} else {
+				card[k] = v
+			}
+		}
+		return 200, `{"slug":"release"}`
+	}
+	steps := []string{"run", "--slug", "release", "--notify", "always", "--step-labels", "Build,Deploy", "--step"}
+	r := runCLI(t, srv, nil, "", append(steps, "1/2", "--", "sh", "-c", "echo built")...)
+	if r.code != 0 || r.stdout != "built\n" {
+		t.Fatalf("step 1: exit %d stdout %q stderr %q", r.code, r.stdout, r.stderr)
+	}
+	if state, b := kept(); state != "ongoing" || b != `{"current_step":1,"icon":"terminal","progress":1,"state":"Build done","step_labels":["Build","Deploy"],"subtitle":"built","template":"steps","total_steps":2}` {
+		t.Errorf("after step 1: %s %s", state, b)
+	}
+	if n := sentTo(f, "POST", "/notifications"); len(n) != 0 {
+		t.Errorf("step 1 notified: %+v", n)
+	}
+
+	r = runCLI(t, srv, nil, "", append(steps, "2/2", "--", "sh", "-c", "echo deployed")...)
+	if r.code != 0 {
+		t.Fatalf("step 2: exit %d stderr %q", r.code, r.stderr)
+	}
+	if state, b := kept(); state != "ended" || b != `{"accent_color":"green","current_step":2,"icon":"checkmark.circle.fill","progress":1,"state":"Done","step_labels":["Build","Deploy"],"subtitle":"deployed","template":"steps","total_steps":2}` {
+		t.Errorf("after step 2: %s %s", state, b)
+	}
+	if n := sentTo(f, "POST", "/notifications"); len(n) != 1 || n[0].Body["title"] != "sh: Done" {
+		t.Errorf("step 2 notifications %+v", n)
 	}
 }

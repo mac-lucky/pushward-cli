@@ -1,0 +1,36 @@
+1796549118,,ui,say,==> docker.debian: Creating a temporary directory for sharing data...
+1796549118,,ui,say,==> docker.debian: Pulling Docker image: debian:trixie-slim
+1796549119,,ui,say,==> docker.debian: trixie-slim: Pulling from library/debian
+1796549120,,ui,say,==> docker.debian: Digest: sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+1796549120,,ui,say,==> docker.debian: Status: Image is up to date for debian:trixie-slim
+1796549120,,ui,say,==> docker.debian: docker.io/library/debian:trixie-slim
+1796549120,,ui,say,==> docker.debian: Starting docker container...
+1796549120,,ui,say,==> docker.debian: Run command: docker run -v /root/.config/packer/tmp3960796367:/packer-files -d -i -t --entrypoint=/bin/sh -- debian:trixie-slim
+1796549121,,ui,say,==> docker.debian: Container ID: 5f0314d8200391119010b00a90f8a08b4da4c203a772a782d11c95d287b54ce5
+1796549121,,ui,say,==> docker.debian: Using docker communicator to connect: 192.168.215.4
+1796549121,,ui,say,==> docker.debian: Provisioning with shell script: /tmp/packer-shell2917988378
+1796549121,,ui,say,==> docker.debian: Installing packages
+1796549123,,ui,say,==> docker.debian: Provisioning with shell script: /tmp/packer-shell1042421527
+1796549123,,ui,say,==> docker.debian: Hardening SSH
+1796549125,,ui,say,==> docker.debian: Committing the container
+1796549126,,ui,say,==> docker.debian: Image ID: sha256:0a42a5d8fc7bb16769b1fb91e0fd8feb1c4d3f4d8f48db0507b421e8163980e6
+1796549126,,ui,say,==> docker.debian: Killing the container: 5f0314d8200391119010b00a90f8a08b4da4c203a772a782d11c95d287b54ce5
+1796549127,,ui,say,==> docker.debian: Running post-processor:  (type docker-tag)
+1796549127,,ui,say,==> docker.debian (docker-tag): Tagging image: sha256:0a42a5d8fc7bb16769b1fb91e0fd8feb1c4d3f4d8f48db0507b421e8163980e6
+1796549127,,ui,say,==> docker.debian (docker-tag): Repository: pwrt/debian:base
+1796549127,,ui,say,Build 'docker.debian' finished after 8 seconds 596 milliseconds.
+1796549127,,ui,say,\n==> Wait completed after 8 seconds 596 milliseconds
+1796549127,,ui,say,\n==> Builds finished. The artifacts of successful builds are:
+1796549127,docker.debian,artifact-count,2
+1796549127,docker.debian,artifact,0,builder-id,packer.post-processor.docker-import
+1796549127,docker.debian,artifact,0,id,sha256:0a42a5d8fc7bb16769b1fb91e0fd8feb1c4d3f4d8f48db0507b421e8163980e6
+1796549127,docker.debian,artifact,0,string,Imported Docker image: sha256:0a42a5d8fc7bb16769b1fb91e0fd8feb1c4d3f4d8f48db0507b421e8163980e6
+1796549127,docker.debian,artifact,0,files-count,0
+1796549127,docker.debian,artifact,0,end
+1796549127,,ui,say,--> docker.debian: Imported Docker image: sha256:0a42a5d8fc7bb16769b1fb91e0fd8feb1c4d3f4d8f48db0507b421e8163980e6
+1796549127,docker.debian,artifact,1,builder-id,packer.post-processor.docker-tag
+1796549127,docker.debian,artifact,1,id,pwrt/debian:base
+1796549127,docker.debian,artifact,1,string,Imported Docker image: pwrt/debian:base with tags pwrt/debian:base
+1796549127,docker.debian,artifact,1,files-count,0
+1796549127,docker.debian,artifact,1,end
+1796549127,,ui,say,--> docker.debian: Imported Docker image: pwrt/debian:base with tags pwrt/debian:base

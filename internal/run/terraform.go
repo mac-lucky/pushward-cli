@@ -2,6 +2,7 @@ package run
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 )
 
@@ -21,14 +22,34 @@ type parser interface {
 
 // progress is what a parser read from the stream.
 type progress struct {
-	// line is what is happening now.
-	line string
+	// line is what is happening now. With fromLog the card shows the latest
+	// line printed instead, as it does without a parser.
+	line    string
+	fromLog bool
 	// done out of total; a bar when total is above 0.
 	done, total int
 	unit        string
+	// phase is the step of a tool's fixed steps the run is in, from 1:
+	// terraform's Plan and Apply, packer's Build, Provision and Export. 0
+	// for a tool without them.
+	phase int
 	// failures name what failed, most telling first: the resources or
 	// builds, then the errors.
 	failures []string
+}
+
+// counts is p without the text it read: what a steps card shows with
+// --no-output.
+func (p *progress) counts() *progress {
+	if p == nil {
+		return nil
+	}
+	return &progress{done: p.done, total: p.total, unit: p.unit, phase: p.phase}
+}
+
+// count is the count line, "4 of 6 resources".
+func (p *progress) count(done int) string {
+	return fmt.Sprintf("%d of %d %s", done, p.total, p.unit)
 }
 
 const (
@@ -227,13 +248,14 @@ func (t *terraform) progress() *progress {
 	if !t.seen {
 		return nil
 	}
-	p := &progress{line: t.last, unit: "resources"}
+	p := &progress{line: t.last, unit: "resources", phase: 1}
 	// While resources are being applied, the card names the one that spoke
 	// last, not a resource that just finished next to it.
 	if n := len(t.order); n > 0 {
 		p.line = t.running[t.order[n-1]]
 	}
 	if t.applying {
+		p.phase = 2
 		p.total = t.summary
 		if p.total < 0 {
 			p.total = t.planned

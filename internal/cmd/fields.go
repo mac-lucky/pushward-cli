@@ -131,14 +131,12 @@ func setField(obj map[string]any, f field, raw string, now time.Time) error {
 		v = t.UTC().Format(time.RFC3339)
 	case kCSV, kNames:
 		// A blank name is an error, not skipped: dropping it could turn a
-		// target or a slug restriction into "everything". A blank step label
-		// is fine (that step shows N/M).
+		// target or a slug restriction into "everything".
 		if f.kind == kNames && strings.TrimSpace(raw) == "" {
 			return fmt.Errorf("no names given; leave the flag out instead")
 		}
 		var list []any
-		for s := range strings.SplitSeq(raw, ",") {
-			s = strings.TrimSpace(s)
+		for _, s := range splitList(raw) {
 			if f.kind == kNames && s == "" {
 				return fmt.Errorf("empty name in %q", raw)
 			}
@@ -156,16 +154,11 @@ func setField(obj map[string]any, f field, raw string, now time.Time) error {
 		}
 		v = list
 	case kStep:
-		cur, total, hasTotal := strings.Cut(raw, "/")
-		c, err := strconv.Atoi(cur)
-		if err != nil || c < 0 {
-			return fmt.Errorf("want N or N/TOTAL, got %q", raw)
+		c, t, err := parseStep(raw)
+		if err != nil {
+			return err
 		}
-		if hasTotal {
-			t, err := strconv.Atoi(total)
-			if err != nil || t < 1 {
-				return fmt.Errorf("want N or N/TOTAL, got %q", raw)
-			}
+		if t > 0 {
 			if err := body.Set(obj, "content.total_steps", t); err != nil {
 				return err
 			}
@@ -173,6 +166,33 @@ func setField(obj map[string]any, f field, raw string, now time.Time) error {
 		v = c
 	}
 	return body.Set(obj, f.path, v)
+}
+
+// parseStep reads a step as --step takes it: N, or N/TOTAL. total is 0 when
+// the value has none.
+func parseStep(raw string) (n, total int, err error) {
+	cur, tot, hasTotal := strings.Cut(raw, "/")
+	n, err = strconv.Atoi(cur)
+	if err != nil || n < 0 {
+		return 0, 0, fmt.Errorf("want N or N/TOTAL, got %q", raw)
+	}
+	if hasTotal {
+		total, err = strconv.Atoi(tot)
+		if err != nil || total < 1 {
+			return 0, 0, fmt.Errorf("want N or N/TOTAL, got %q", raw)
+		}
+	}
+	return n, total, nil
+}
+
+// splitList splits a comma-separated value into its items, trimmed. A blank
+// item stays: a blank step label is fine (that step shows N/M).
+func splitList(raw string) []string {
+	var list []string
+	for s := range strings.SplitSeq(raw, ",") {
+		list = append(list, strings.TrimSpace(s))
+	}
+	return list
 }
 
 var dayDuration = regexp.MustCompile(`^([0-9]+)d$`)

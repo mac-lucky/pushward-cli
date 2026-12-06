@@ -666,6 +666,12 @@ func TestWorthSending(t *testing.T) {
 		return map[string]any{"template": "generic", "progress": p, "state": line}
 	}
 	plain := func(line string) map[string]any { return map[string]any{"template": "countdown", "state": line} }
+	tfSteps := func(step int, fill any, line string) map[string]any {
+		return map[string]any{"template": "steps", "current_step": step, "step_weights": []float64{1, 1}, "progress": fill, "state": line}
+	}
+	steps := func(step int, line string) map[string]any {
+		return map[string]any{"template": "steps", "current_step": step, "step_weights": nil, "state": line}
+	}
 	for name, tc := range map[string]struct {
 		next, last map[string]any
 		want       bool
@@ -678,6 +684,15 @@ func TestWorthSending(t *testing.T) {
 		"a tenth":          {bar(0.3, "y"), bar(0.2, "x"), true},
 		"the end":          {bar(1, "y"), bar(0.95, "x"), true},
 		"a new plan":       {bar(0, "y"), bar(0.6, "x"), true},
+		// Terraform's steps fill Apply like the bar; the other steps cards
+		// show the latest line.
+		"plan line":        {tfSteps(1, nil, "b"), tfSteps(1, nil, "a"), false},
+		"apply starts":     {tfSteps(2, 0.0, "b"), tfSteps(1, nil, "a"), true},
+		"apply resource":   {tfSteps(2, 0.05, "b"), tfSteps(2, 0.0, "a"), false},
+		"apply a tenth":    {tfSteps(2, 0.2, "b"), tfSteps(2, 0.1, "a"), true},
+		"steps line":       {steps(2, "b"), steps(2, "a"), true},
+		"steps same":       {steps(2, "a"), steps(2, "a"), false},
+		"steps from timer": {steps(1, "a"), plain("a"), true},
 	} {
 		if got := worthSending(tc.next, tc.last); got != tc.want {
 			t.Errorf("%s: %v, want %v", name, got, tc.want)
@@ -1106,16 +1121,26 @@ func TestChooseParser(t *testing.T) {
 		{"auto", "packer -machine-readable build x.pkr.hcl", "packer"},
 		{"auto", "packer build x.pkr.hcl", ""},
 		{"auto", "make -json", ""},
+		{"auto", "vagrant up", "vagrant"},
+		{"auto", "/usr/bin/vagrant up --machine-readable", "vagrant csv"},
+		{"auto", "vagrant destroy -f", "vagrant"},
 		{"off", "terraform apply -json", ""},
+		{"off", "vagrant up", ""},
 		{"terraform", "./apply.sh", "terraform"},
 		{"packer", "./image.sh", "packer"},
+		{"vagrant", "./up.sh", "vagrant"},
 	} {
 		got := ""
-		switch chooseParser(tc.mode, strings.Fields(tc.argv)).(type) {
+		switch p := chooseParser(tc.mode, strings.Fields(tc.argv)).(type) {
 		case *terraform:
 			got = "terraform"
 		case *packer:
 			got = "packer"
+		case *vagrant:
+			got = "vagrant"
+			if p.csv {
+				got += " csv"
+			}
 		}
 		if got != tc.want {
 			t.Errorf("--progress %s %s: %q, want %q", tc.mode, tc.argv, got, tc.want)
