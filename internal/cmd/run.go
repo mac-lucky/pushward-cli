@@ -66,13 +66,13 @@ command: terraform's bar, one step per machine for a vagrant up of two
 machines or more, and the timer for everything else. countdown is the
 timer, always. generic is a bar: terraform's resources, vagrant's machines.
 steps is a steps card: terraform's Plan and Apply, Apply filling with the
-resources applied; packer's Build, Provision and Export; one step per
-vagrant machine. vagrant can tell a machine is up with --machine-readable,
-or when its machines come up one after another (--no-parallel, or
-VirtualBox and Hyper-V); otherwise its card stays the timer. Until the
-output says what a card needs (the plan's total for a bar, the machines),
-it is the timer. A template the command cannot draw is refused before it
-starts.
+resources applied (a plan alone ends at Plan); packer's Build, Provision
+and Export; one step per vagrant machine. vagrant can tell a machine is up
+with --machine-readable, or when its machines come up one after another
+(--no-parallel or VAGRANT_NO_PARALLEL, or VirtualBox and Hyper-V);
+otherwise its card stays the timer. Until the output says what a card
+needs (the plan's total for a bar, the machines), it is the timer. A
+template the command cannot draw is refused before it starts.
 
 Any command can be steps you declare, one pushward run per step on one card:
 

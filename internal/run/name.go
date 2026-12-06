@@ -3,7 +3,6 @@ package run
 import (
 	"crypto/rand"
 	"encoding/hex"
-	"os"
 	"strings"
 
 	"github.com/mac-lucky/pushward-cli/internal/cardtext"
@@ -97,15 +96,16 @@ func toolOf(mode string, argv []string) toolKind {
 	return toolPlain
 }
 
-// chooseParser picks the progress parser for argv, as toolOf reads it.
-func chooseParser(mode string, argv []string) parser {
+// chooseParser picks the progress parser for argv, as toolOf reads it, for a
+// command run in an environment that env looks up.
+func chooseParser(mode string, argv []string, env func(string) (string, bool)) parser {
 	switch toolOf(mode, argv) {
 	case toolTerraform:
 		return newTerraform()
 	case toolPacker:
 		return newPacker()
 	case toolVagrant:
-		return newVagrant(argv[1:], os.Getenv)
+		return newVagrant(argv[1:], env)
 	}
 	return nil
 }

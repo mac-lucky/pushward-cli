@@ -309,17 +309,17 @@ func (c *card) due(live context.Context, pending bool) bool {
 
 // worthSending reports whether next differs from last in a way worth an
 // update. On the plain card any change is: it shows the latest line, and so
-// do steps cards that have no bar inside. On a bar a change of template is, a
+// do steps cards while no step fills. On a bar a change of template is, a
 // move of a tenth of the total or more, and reaching the end; the resource it
 // names changes all the time, and waits for the bar. Terraform's steps card,
 // the one with weights, fills its Apply step like that bar, and a change of
-// step is worth an update too.
+// step is worth an update too; while it plans, it shows the latest line.
 func worthSending(next, last map[string]any) bool {
 	if last == nil || next["template"] != last["template"] {
 		return true
 	}
 	switch {
-	case next["template"] == "steps" && next["step_weights"] != nil:
+	case next["template"] == "steps" && next["step_weights"] != nil && next["progress"] != nil:
 		if next["current_step"] != last["current_step"] {
 			return true
 		}

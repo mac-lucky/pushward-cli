@@ -18,7 +18,7 @@ import (
 func cardAt(t *testing.T, argv []string, opts Options, data []byte) (*card, []map[string]any) {
 	t.Helper()
 	log := newOutputLog()
-	log.parse = chooseParser(opts.withDefaults().Progress, argv)
+	log.parse = chooseParser(opts.withDefaults().Progress, argv, nil)
 	s := newStream(log, &bytes.Buffer{}, log.parse, false)
 	if opts.Name == "" {
 		opts.Name = "n"
@@ -186,6 +186,22 @@ func TestStepsCards(t *testing.T) {
 			`{"accent_color":"red","current_step":1,"icon":"xmark.circle.fill","progress":1,"state":"Failed (exit 1) after 36s","step_labels":["Plan","Apply"],"step_weights":[1,1],"subtitle":"Plan file or auto-approve required: Terraform cannot ask for interactive approval when -json is set. You can either apply a saved plan file, or enable the -auto-approve option.","template":"steps","total_steps":2}`},
 		"terraform stopped": {"terraform apply -auto-approve -json", "terraform-apply.jsonl", Options{Template: "steps"}, 8, &stopped,
 			`{"accent_color":"#8E8E93","current_step":2,"icon":"stop.circle.fill","progress":0.3333333333333333,"state":"Stopped (SIGINT) after 3s","step_labels":["Plan","Apply"],"step_weights":[1,1],"subtitle":"terraform_data.app: Creating...","template":"steps","total_steps":2}`},
+		// A plan alone applies nothing: the card ends at Plan. An apply with
+		// nothing to apply ends at Apply.
+		"terraform plan done": {"terraform plan -json", "terraform-plan.jsonl", Options{Template: "steps"}, 0, &done,
+			`{"accent_color":"green","current_step":1,"icon":"checkmark.circle.fill","progress":1,"state":"Done in 4m12s","step_labels":["Plan","Apply"],"step_weights":[1,1],"subtitle":"Plan: 2 to add, 0 to change, 0 to destroy.","template":"steps","total_steps":2}`},
+		"terraform no changes done": {"terraform apply -auto-approve -json", "terraform-apply-nochange.jsonl", Options{Template: "steps"}, 0, &done,
+			`{"accent_color":"green","current_step":2,"icon":"checkmark.circle.fill","progress":1,"state":"Done in 4m12s","step_labels":["Plan","Apply"],"step_weights":[1,1],"subtitle":"Outputs: 0","template":"steps","total_steps":2}`},
+		// countdown: the timer with terraform's latest message, never a bar,
+		// and the timer's ends.
+		"terraform countdown applying": {"terraform apply -auto-approve -json", "terraform-apply.jsonl", Options{Template: "countdown"}, 8, nil,
+			`{"direction":"up","icon":"terminal","show_ruler":false,"start_date":1796515563,"state":"terraform_data.app: Creating...","template":"countdown"}`},
+		"terraform countdown done": {"terraform apply -auto-approve -json", "terraform-apply.jsonl", Options{Template: "countdown"}, 0, &done,
+			`{"accent_color":"green","direction":"up","icon":"checkmark.circle.fill","show_ruler":false,"start_date":1796515563,"state":"Done","subtitle":"Outputs: 0","template":"countdown"}`},
+		"terraform countdown failed": {"terraform apply -auto-approve -json", "terraform-apply-fail.jsonl", Options{Template: "countdown"}, 0, &failed,
+			`{"accent_color":"red","direction":"up","icon":"xmark.circle.fill","progress":1,"show_ruler":false,"state":"Failed (exit 1) after 36s","subtitle":"Errored: terraform_data.app","template":"generic"}`},
+		"terraform countdown stopped": {"terraform apply -auto-approve -json", "terraform-apply.jsonl", Options{Template: "countdown"}, 8, &stopped,
+			`{"accent_color":"#8E8E93","direction":"up","icon":"stop.circle.fill","progress":1,"show_ruler":false,"state":"Stopped (SIGINT) after 3s","subtitle":"terraform_data.app: Creating...","template":"generic"}`},
 		// Build, Provision from the docker communicator's connect line,
 		// Export from the post-processor.
 		"packer building": {"packer build -machine-readable .", "packer-docker.csv", Options{Template: "steps"}, 9, nil,
@@ -198,6 +214,8 @@ func TestStepsCards(t *testing.T) {
 			`{"accent_color":"green","current_step":3,"icon":"checkmark.circle.fill","progress":1,"state":"Done in 4m12s","step_labels":["Build","Provision","Export"],"subtitle":"docker.debian: Imported Docker image: pwrt/debian:base with tags pwrt/debian:base","template":"steps","total_steps":3}`},
 		"packer failed": {"packer build -machine-readable .", "packer-docker-fail.csv", Options{Template: "steps"}, 0, &failed,
 			`{"accent_color":"red","current_step":2,"icon":"xmark.circle.fill","state":"Failed (exit 1) after 36s","step_labels":["Build","Provision","Export"],"subtitle":"Failed build docker.debian: Script exited with non-zero exit status: 1. Allowed exit codes are: [0]","template":"steps","total_steps":3}`},
+		"packer stopped": {"packer build -machine-readable .", "packer-docker.csv", Options{Template: "steps"}, 12, &stopped,
+			`{"accent_color":"#8E8E93","current_step":2,"icon":"stop.circle.fill","state":"Stopped (SIGINT) after 3s","step_labels":["Build","Provision","Export"],"subtitle":"docker.debian: Installing packages","template":"steps","total_steps":3}`},
 		// The null builder has no communicator: Provision from its
 		// provisioner's start; no post-processor, so Export fills on success.
 		"packer null builder": {"packer build -machine-readable .", "packer-build.csv", Options{Template: "steps"}, 2, nil,
@@ -213,6 +231,8 @@ func TestStepsCards(t *testing.T) {
 			`{"accent_color":"green","current_step":3,"icon":"checkmark.circle.fill","progress":1,"state":"Done in 4m12s","subtitle":"3 of 3 machines","template":"steps","total_steps":3}`},
 		"vagrant failed": {"vagrant up --provider=docker --no-parallel", "vagrant-up-fail.txt", Options{}, 0, &failed,
 			`{"accent_color":"red","current_step":2,"icon":"xmark.circle.fill","state":"Failed (exit 1) after 36s","subtitle":"db: A Docker command executed by Vagrant didn't complete successfully!","template":"steps","total_steps":3}`},
+		"vagrant stopped": {"vagrant up --provider=docker --no-parallel", "vagrant-up-seq.txt", Options{}, 13, &stopped,
+			`{"accent_color":"#8E8E93","current_step":2,"icon":"stop.circle.fill","state":"Stopped (SIGINT) after 3s","subtitle":"==> db: Creating the container...","template":"steps","total_steps":3}`},
 		"vagrant machine-readable": {"vagrant up --provider=docker --machine-readable", "vagrant-up-mr.csv", Options{}, 33, nil,
 			`{"current_step":2,"icon":"terminal","state":"==> cache: Starting container...","subtitle":"1 of 3 machines","template":"steps","total_steps":3}`},
 		"vagrant machine-readable failed": {"vagrant up --provider=docker --no-parallel --machine-readable", "vagrant-up-fail-mr.csv", Options{}, 0, &failed,
@@ -221,6 +241,18 @@ func TestStepsCards(t *testing.T) {
 		// up: the timer stays, and the failure still names the machine.
 		"vagrant parallel": {"vagrant up --provider=docker", "vagrant-up-parallel.txt", Options{}, 21, nil,
 			`{"direction":"up","icon":"terminal","show_ruler":false,"start_date":1796515563,"state":"db: Container created: afb762403b5b28ba","template":"countdown"}`},
+		// Failing side by side, vagrant ends on one error with a part per
+		// machine that failed: the card names the machine and its error.
+		"vagrant parallel failed": {"vagrant up --provider=docker", "vagrant-up-fail-parallel.txt", Options{}, 0, &failed,
+			`{"accent_color":"red","direction":"up","icon":"xmark.circle.fill","progress":1,"show_ruler":false,"state":"Failed (exit 1) after 36s","subtitle":"db: A Docker command executed by Vagrant didn't complete successfully!","template":"generic"}`},
+		"vagrant parallel machine-readable failed": {"vagrant up --provider=docker --machine-readable", "vagrant-up-fail-parallel-mr.csv", Options{}, 0, &failed,
+			`{"accent_color":"red","current_step":3,"icon":"xmark.circle.fill","state":"Failed (exit 1) after 36s","subtitle":"db: A Docker command executed by Vagrant didn't complete successfully!","template":"steps","total_steps":3}`},
+		// A script that runs vagrant --machine-readable, read with --progress
+		// vagrant: the CSV says so itself.
+		"vagrant wrapper machine-readable": {"./up.sh", "vagrant-up-mr.csv", Options{Progress: "vagrant"}, 33, nil,
+			`{"current_step":2,"icon":"terminal","state":"==> cache: Starting container...","subtitle":"1 of 3 machines","template":"steps","total_steps":3}`},
+		"vagrant wrapper machine-readable done": {"./up.sh", "vagrant-up-mr.csv", Options{Progress: "vagrant", Template: "steps"}, 0, &done,
+			`{"accent_color":"green","current_step":3,"icon":"checkmark.circle.fill","progress":1,"state":"Done in 4m12s","subtitle":"3 of 3 machines","template":"steps","total_steps":3}`},
 		"vagrant generic": {"vagrant up --provider=docker --no-parallel", "vagrant-up-seq.txt", Options{Template: "generic"}, 13, nil,
 			`{"direction":"up","icon":"terminal","progress":0.3333333333333333,"show_ruler":false,"state":"==> db: Creating the container...","subtitle":"1 of 3 machines","template":"generic"}`},
 		"vagrant countdown failed": {"vagrant up --provider=docker --no-parallel", "vagrant-up-fail.txt", Options{Template: "countdown"}, 0, &failed,
@@ -234,6 +266,8 @@ func TestStepsCards(t *testing.T) {
 			`{"accent_color":"green","current_step":2,"icon":"checkmark.circle.fill","progress":1,"state":"Done","step_labels":["Archive","Verify"],"subtitle":"==> web: Starting container...","template":"steps","total_steps":2}`},
 		"declared failed": {"./backup.sh", "vagrant-up-one.txt", Options{Step: 1, Steps: 2, StepLabels: []string{"Archive", "Verify"}}, 0, &failed,
 			`{"accent_color":"red","current_step":1,"icon":"xmark.circle.fill","state":"Failed (exit 1) after 36s","step_labels":["Archive","Verify"],"subtitle":"==> web: Starting container...","template":"steps","total_steps":2}`},
+		"declared stopped": {"./backup.sh", "vagrant-up-one.txt", Options{Step: 1, Steps: 2, StepLabels: []string{"Archive", "Verify"}}, 0, &stopped,
+			`{"accent_color":"#8E8E93","current_step":1,"icon":"stop.circle.fill","state":"Stopped (SIGINT) after 3s","step_labels":["Archive","Verify"],"subtitle":"==> web: Starting container...","template":"steps","total_steps":2}`},
 		"declared unlabelled step done": {"./backup.sh", "vagrant-up-one.txt", Options{Step: 2, Steps: 3}, 0, &done,
 			`{"current_step":2,"icon":"terminal","progress":1,"state":"Step 2 done","subtitle":"==> web: Starting container...","template":"steps","total_steps":3}`},
 		// --no-output: the steps without a line, the step's label instead.
@@ -253,7 +287,7 @@ func TestStepsCards(t *testing.T) {
 		// start.
 		first := start(&card{opts: c.opts, log: func() *outputLog {
 			l := newOutputLog()
-			l.parse = chooseParser(c.opts.Progress, strings.Fields(tc.argv))
+			l.parse = chooseParser(c.opts.Progress, strings.Fields(tc.argv), nil)
 			return l
 		}()})
 		last := c.running()
@@ -309,7 +343,7 @@ func TestStepsLikeTheOptions(t *testing.T) {
 		argv := strings.Fields(tc.argv)
 		c, _ := cardAt(t, argv, tc.opts, data)
 		fresh := &card{opts: c.opts, log: newOutputLog()}
-		fresh.log.parse = chooseParser(c.opts.Progress, argv)
+		fresh.log.parse = chooseParser(c.opts.Progress, argv, nil)
 		last := c.running()
 		if tc.end != nil {
 			last = c.final(*tc.end, c.view())
@@ -396,31 +430,41 @@ func TestCheckTemplate(t *testing.T) {
 }
 
 // A failed vagrant run names the machine and vagrant's error on the card and
-// first in the notification, the last lines after it.
+// first in the notification, the last lines after it, whether its machines
+// came up one after another or side by side.
 func TestVagrantRunFails(t *testing.T) {
 	needShell(t)
-	vg := fakeTool(t, "vagrant", "vagrant-up-fail.txt", 1)
-	for _, tmpl := range []string{"auto", "countdown"} {
-		f := &fakeAPI{}
-		r := runWith(t, f, Options{Slug: "vg", Template: tmpl}, nil, vg, "up", "--provider=docker", "--no-parallel")
-		if r.code != 1 || r.stdout.String() != string(fixture(t, "vagrant-up-fail.txt")) {
-			t.Fatalf("%s: exit %d printed %q", tmpl, r.code, r.stdout)
-		}
-		ups := f.sent("updateActivity")
-		end := content(ups[len(ups)-1])
-		if end["subtitle"] != "db: A Docker command executed by Vagrant didn't complete successfully!" {
-			t.Errorf("%s: end %v", tmpl, end)
-		}
-		if want := map[string]string{"auto": "steps", "countdown": "generic"}[tmpl]; end["template"] != want {
-			t.Errorf("%s: end template %v", tmpl, end["template"])
-		}
-		n := f.sent("createNotification")
-		if len(n) != 1 {
-			t.Fatalf("%s: %d notifications", tmpl, len(n))
-		}
-		body, _ := n[0].body["body"].(string)
-		if !strings.HasPrefix(body, "db: A Docker command executed by Vagrant didn't complete successfully!\n") || !strings.HasSuffix(body, "Stdout:") {
-			t.Errorf("%s: body %q", tmpl, body)
+	for _, tc := range []struct {
+		file, flag string
+		// steps is the template auto ends on.
+		steps string
+	}{
+		{"vagrant-up-fail.txt", "--no-parallel", "steps"},
+		{"vagrant-up-fail-parallel.txt", "--parallel", "generic"},
+	} {
+		vg := fakeTool(t, "vagrant", tc.file, 1)
+		for _, tmpl := range []string{"auto", "countdown"} {
+			f := &fakeAPI{}
+			r := runWith(t, f, Options{Slug: "vg", Template: tmpl}, nil, vg, "up", "--provider=docker", tc.flag)
+			if r.code != 1 || r.stdout.String() != string(fixture(t, tc.file)) {
+				t.Fatalf("%s %s: exit %d printed %q", tc.file, tmpl, r.code, r.stdout)
+			}
+			ups := f.sent("updateActivity")
+			end := content(ups[len(ups)-1])
+			if end["subtitle"] != "db: A Docker command executed by Vagrant didn't complete successfully!" {
+				t.Errorf("%s %s: end %v", tc.file, tmpl, end)
+			}
+			if want := map[string]string{"auto": tc.steps, "countdown": "generic"}[tmpl]; end["template"] != want {
+				t.Errorf("%s %s: end template %v", tc.file, tmpl, end["template"])
+			}
+			n := f.sent("createNotification")
+			if len(n) != 1 {
+				t.Fatalf("%s %s: %d notifications", tc.file, tmpl, len(n))
+			}
+			body, _ := n[0].body["body"].(string)
+			if !strings.HasPrefix(body, "db: A Docker command executed by Vagrant didn't complete successfully!\n") || !strings.HasSuffix(body, "Stdout:") {
+				t.Errorf("%s %s: body %q", tc.file, tmpl, body)
+			}
 		}
 	}
 }

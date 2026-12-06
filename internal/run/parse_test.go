@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,12 +29,15 @@ import (
 //	vagrant up --provider=docker                         (Vagrant 2.3.8, the docker provider)
 //
 // terraform-nodes and terraform-nodes-fail: six resources whose local-exec
-// sleeps 12s, one failing; terraform-planfail reads an undeclared variable.
-// packer-docker: the docker builder, two shell provisioners and a docker-tag
-// post-processor; -fail's second provisioner exits 1. vagrant: one machine
-// (vagrant-up-one), three one after another (--no-parallel, -seq), side by
-// side (-parallel), side by side with --machine-readable (-mr), and three
-// one after another whose second image does not exist (-fail, -fail-mr).
+// sleeps 12s, one failing; terraform-planfail reads an undeclared variable;
+// terraform-apply-nochange applies the terraform configuration a second
+// time, with nothing to apply. packer-docker: the docker builder, two shell
+// provisioners and a docker-tag post-processor; -fail's second provisioner
+// exits 1. vagrant: one machine (vagrant-up-one), three one after another
+// (--no-parallel, -seq), side by side (-parallel), side by side with
+// --machine-readable (-mr), and three whose second image does not exist,
+// one after another (-fail, -fail-mr) and side by side (-fail-parallel,
+// -fail-parallel-mr).
 
 func fixture(t *testing.T, name string) []byte {
 	t.Helper()
@@ -305,6 +309,17 @@ func TestVagrantFixtures(t *testing.T) {
 			[]string{"db: A Docker command executed by Vagrant didn't complete successfully!"}},
 		{"vagrant-up-fail-mr.csv", "up --provider=docker --no-parallel --machine-readable", 1, 3,
 			[]string{"db: A Docker command executed by Vagrant didn't complete successfully!"}},
+		// Side by side, vagrant ends on one error with a part per machine
+		// that failed.
+		{"vagrant-up-fail-parallel.txt", "up --provider=docker", 0, 0,
+			[]string{"db: A Docker command executed by Vagrant didn't complete successfully!"}},
+		{"vagrant-up-fail-parallel-mr.csv", "up --provider=docker --machine-readable", 2, 3,
+			[]string{"db: A Docker command executed by Vagrant didn't complete successfully!"}},
+		// A script that runs vagrant --machine-readable: the CSV is read
+		// all the same.
+		{"vagrant-up-mr.csv", "", 3, 3, nil},
+		{"vagrant-up-fail-parallel-mr.csv", "", 2, 3,
+			[]string{"db: A Docker command executed by Vagrant didn't complete successfully!"}},
 	} {
 		data := fixture(t, tc.file)
 		csv := strings.HasSuffix(tc.file, ".csv")
@@ -367,15 +382,14 @@ func TestVagrantCount(t *testing.T) {
 	if p := at("vagrant-up-seq.txt", "up", 20); p.total != 0 {
 		t.Errorf("docker without --no-parallel: %+v", p)
 	}
-	env := func(k string) string {
-		if k == "VAGRANT_NO_PARALLEL" {
-			return "1"
+	// vagrant brings them up one after another with VAGRANT_NO_PARALLEL
+	// set to anything, an empty value too.
+	for _, val := range []string{"1", ""} {
+		env := func(k string) (string, bool) { return val, k == "VAGRANT_NO_PARALLEL" }
+		_, log = feed(t, newVagrant([]string{"up"}, env), false, fixture(t, "vagrant-up-seq.txt"), 64)
+		if _, _, p := log.snapshot(); p.total != 3 {
+			t.Errorf("VAGRANT_NO_PARALLEL=%q: %+v", val, p)
 		}
-		return ""
-	}
-	_, log = feed(t, newVagrant([]string{"up"}, env), false, fixture(t, "vagrant-up-seq.txt"), 64)
-	if _, _, p := log.snapshot(); p.total != 3 {
-		t.Errorf("VAGRANT_NO_PARALLEL: %+v", p)
 	}
 	// Past what a card takes, the timer stays.
 	var many strings.Builder
@@ -407,11 +421,86 @@ func TestVagrantError(t *testing.T) {
 		},
 		"before any machine": {"There are errors in the configuration of this machine. Please fix\nthe following errors and try again:\n", ""},
 		"no sentence":        {"==> db: Starting...\nfailed with\nno end\n", "db: failed with no end"},
+		// Machines that came up side by side: one error at the end, a part
+		// per machine that failed, an unexpected error's heading wrapped
+		// before the machine.
+		"side by side": {
+			"==> db: Creating the container...\n==> db: An error occurred. The error will be shown after all tasks complete.\n==> web: Starting container...\n" +
+				batchError + "\nAny errors that occurred are shown below.\n\n" +
+				"An error occurred while executing the action on the 'db'\nmachine. Please handle this error then try again:\n\n" +
+				"A Docker command executed by Vagrant didn't complete successfully!\nThe command run along with the output from the command is shown\nbelow.\n\n" +
+				"An unexpected error occurred when executing the action on the\n'cache' machine. Please report this as a bug:\n\n" +
+				"undefined method `id' for nil\n",
+			"db: A Docker command executed by Vagrant didn't complete successfully!|cache: undefined method `id' for nil",
+		},
 	} {
 		_, log := feed(t, newVagrant(nil, nil), false, []byte(tc.in), 5)
 		_, _, p := log.snapshot()
 		if got := strings.Join(p.failures, "|"); got != tc.want {
 			t.Errorf("%s: %q, want %q", name, got, tc.want)
+		}
+	}
+}
+
+// In a pipe vagrant's errors come on stderr, read apart from stdout: a line
+// a machine printed on stdout may come in the middle of the error vagrant
+// ends on, or before all of it. The failure still names the machine that
+// failed and its error.
+func TestVagrantErrorStreams(t *testing.T) {
+	var stdout, stderr []byte
+	inErr := false
+	for _, l := range bytes.SplitAfter(fixture(t, "vagrant-up-fail-parallel.txt"), []byte("\n")) {
+		// vagrant prints errors on stderr: a machine's note that one
+		// occurred, and the error it ends on.
+		inErr = inErr || bytes.HasPrefix(l, []byte(batchError))
+		if inErr || bytes.Contains(l, []byte("The error will be shown after all tasks complete.")) {
+			stderr = append(stderr, l...)
+		} else {
+			stdout = append(stdout, l...)
+		}
+	}
+	half := bytes.Index(stderr, []byte("A Docker command"))
+	type chunk struct {
+		err bool
+		b   []byte
+	}
+	for name, chunks := range map[string][]chunk{
+		"stdout first":  {{false, stdout}, {true, stderr}},
+		"stderr first":  {{true, stderr}, {false, stdout}},
+		"stdout inside": {{true, stderr[:half]}, {false, stdout}, {true, stderr[half:]}},
+	} {
+		log := newOutputLog()
+		log.parse = newVagrant([]string{"up", "--provider=docker"}, nil)
+		out := newStream(log, io.Discard, log.parse, false)
+		errOut := newStream(log, io.Discard, nil, false)
+		for _, c := range chunks {
+			s := out
+			if c.err {
+				s = errOut
+			}
+			if _, err := s.Write(c.b); err != nil {
+				t.Fatal(err)
+			}
+		}
+		out.flush()
+		_, _, p := log.snapshot()
+		if got := strings.Join(p.failures, "|"); got != "db: A Docker command executed by Vagrant didn't complete successfully!" {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+}
+
+// vagrant's text goes through as it is, also a line that starts with a digit
+// but is not --machine-readable output.
+func TestVagrantTextDigits(t *testing.T) {
+	in := "==> web: Starting container...\n12,3,4 is not a line of it\n1796548928,web,UI,info\n2 machines\n"
+	for _, n := range []int{len(in), 3} {
+		out, log := feed(t, newVagrant(nil, nil), false, []byte(in), n)
+		if out != in {
+			t.Errorf("chunk %d: printed %q", n, out)
+		}
+		if line, _, _ := log.snapshot(); line != "2 machines" {
+			t.Errorf("chunk %d: line %q", n, line)
 		}
 	}
 }

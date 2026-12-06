@@ -89,7 +89,9 @@ type terraform struct {
 	done int
 	// applying is true once a change is being applied. Until then there is
 	// no bar: terraform plan -json has a total too, and nothing to apply.
-	applying bool
+	// applied is true once an apply's summary came, also of one that had
+	// nothing to apply.
+	applying, applied bool
 	// planEnded is true once a plan's summary has come. A planned change or
 	// a plan's summary after that, or after a change was applied, starts the
 	// plan of the next run (a script that applies more than once), and the
@@ -168,10 +170,15 @@ func (t *terraform) line(b []byte) ([]byte, bool) {
 			}
 		}
 	case "change_summary":
-		if c := ev.Changes; c != nil && c.Operation == "plan" {
+		switch c := ev.Changes; {
+		case c == nil:
+		case c.Operation == "plan":
 			t.nextPlan()
 			t.summary = c.Add + c.Change + c.Remove
 			t.planEnded = true
+		default:
+			// "Apply complete!" or "Destroy complete!"
+			t.applied = true
 		}
 	case "apply_start", "apply_progress",
 		"provision_start", "provision_progress", "provision_complete", "provision_errored":
@@ -209,11 +216,11 @@ func (t *terraform) line(b []byte) ([]byte, bool) {
 // after an apply. What failed stays: the notification names it for the whole
 // run.
 func (t *terraform) nextPlan() {
-	if !t.planEnded && !t.applying {
+	if !t.planEnded && !t.applying && !t.applied {
 		return
 	}
 	t.planned, t.summary, t.done = 0, -1, 0
-	t.applying, t.planEnded = false, false
+	t.applying, t.applied, t.planEnded = false, false, false
 	clear(t.running)
 	t.order = t.order[:0]
 }
@@ -253,6 +260,9 @@ func (t *terraform) progress() *progress {
 	// last, not a resource that just finished next to it.
 	if n := len(t.order); n > 0 {
 		p.line = t.running[t.order[n-1]]
+	}
+	if t.applied {
+		p.phase = 2
 	}
 	if t.applying {
 		p.phase = 2

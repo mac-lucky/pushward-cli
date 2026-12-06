@@ -211,10 +211,11 @@ func (c *card) runningSteps(v view, state string) map[string]any {
 
 // endSteps is a steps card's last content. A run that worked fills every
 // step, with how long it took ("Done" alone for a declared step: one run
-// sees only its own) and the count line or the last line; a failed or
-// stopped one stays at the step it ended in, with what failed or the last
-// line. A step that never filled is drawn whole in the outcome's colour on
-// a card with weights.
+// sees only its own) and the count line or the last line; a terraform run
+// that only planned ends at Plan, with Apply left empty. A failed or stopped
+// one stays at the step it ended in, with what failed or the last line. A
+// step that never filled is drawn whole in the outcome's colour on a card
+// with weights.
 func (c *card) endSteps(o outcome, v view, sub string) map[string]any {
 	text, icon, color := o.style()
 	s, _ := c.steps(v)
@@ -222,9 +223,13 @@ func (c *card) endSteps(o outcome, v view, sub string) map[string]any {
 	switch {
 	case o.success():
 		s.current, s.fill = s.total, 1
-		if c.opts.Step > 0 {
+		n := v.n
+		switch {
+		case c.opts.Step > 0:
 			state = text
-		} else if n := v.n; n != nil && n.total > 0 {
+		case c.tool() == toolTerraform && (n == nil || n.phase < 2):
+			s.current = 1
+		case n != nil && n.total > 0:
 			sub = n.count(n.total)
 		}
 	case len(s.weights) > 0 && s.fill < 0:

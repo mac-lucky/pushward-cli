@@ -1,0 +1,44 @@
+Bringing machine 'web' up with 'docker' provider...
+Bringing machine 'db' up with 'docker' provider...
+Bringing machine 'cache' up with 'docker' provider...
+==> db: Creating and configuring docker networks...
+==> cache: Creating and configuring docker networks...
+==> web: Creating and configuring docker networks...
+==> db: Creating the container...
+    db:   Name: pwrt-db
+    db:  Image: postgres:9.9-does-not-exist
+==> web: Fixed port collision for 22 => 2222. Now on port 2200.
+==> web: Creating the container...
+    web:   Name: pwrt-web
+    web:  Image: nginx:alpine
+==> cache: Fixed port collision for 22 => 2222. Now on port 2201.
+==> cache: Creating the container...
+    cache:   Name: pwrt-cache
+    cache:  Image: memcached:alpine
+    cache:  
+    cache: Container created: 06c97f0dafe067ed
+    web:  
+    web: Container created: 09eacfa91283395b
+==> db: An error occurred. The error will be shown after all tasks complete.
+==> cache: Enabling network interfaces...
+==> cache: Starting container...
+==> web: Enabling network interfaces...
+==> web: Starting container...
+An error occurred while executing multiple actions in parallel.
+Any errors that occurred are shown below.
+
+An error occurred while executing the action on the 'db'
+machine. Please handle this error then try again:
+
+A Docker command executed by Vagrant didn't complete successfully!
+The command run along with the output from the command is shown
+below.
+
+Command: ["docker", "run", "--name", "pwrt-db", "-d", "postgres:9.9-does-not-exist", {:notify=>[:stdout, :stderr]}]
+
+Stderr: Unable to find image 'postgres:9.9-does-not-exist' locally
+docker: Error response from daemon: failed to resolve reference "docker.io/library/postgres:9.9-does-not-exist": docker.io/library/postgres:9.9-does-not-exist: not found.
+See 'docker run --help'.
+
+
+Stdout: 

@@ -684,9 +684,11 @@ func TestWorthSending(t *testing.T) {
 		"a tenth":          {bar(0.3, "y"), bar(0.2, "x"), true},
 		"the end":          {bar(1, "y"), bar(0.95, "x"), true},
 		"a new plan":       {bar(0, "y"), bar(0.6, "x"), true},
-		// Terraform's steps fill Apply like the bar; the other steps cards
+		// Terraform's steps fill Apply like the bar, and show the latest
+		// line while planning, as the timer does; the other steps cards
 		// show the latest line.
-		"plan line":        {tfSteps(1, nil, "b"), tfSteps(1, nil, "a"), false},
+		"plan line":        {tfSteps(1, nil, "b"), tfSteps(1, nil, "a"), true},
+		"plan same":        {tfSteps(1, nil, "a"), tfSteps(1, nil, "a"), false},
 		"apply starts":     {tfSteps(2, 0.0, "b"), tfSteps(1, nil, "a"), true},
 		"apply resource":   {tfSteps(2, 0.05, "b"), tfSteps(2, 0.0, "a"), false},
 		"apply a tenth":    {tfSteps(2, 0.2, "b"), tfSteps(2, 0.1, "a"), true},
@@ -1122,7 +1124,7 @@ func TestChooseParser(t *testing.T) {
 		{"auto", "packer build x.pkr.hcl", ""},
 		{"auto", "make -json", ""},
 		{"auto", "vagrant up", "vagrant"},
-		{"auto", "/usr/bin/vagrant up --machine-readable", "vagrant csv"},
+		{"auto", "/usr/bin/vagrant up --machine-readable", "vagrant"},
 		{"auto", "vagrant destroy -f", "vagrant"},
 		{"off", "terraform apply -json", ""},
 		{"off", "vagrant up", ""},
@@ -1131,16 +1133,13 @@ func TestChooseParser(t *testing.T) {
 		{"vagrant", "./up.sh", "vagrant"},
 	} {
 		got := ""
-		switch p := chooseParser(tc.mode, strings.Fields(tc.argv)).(type) {
+		switch chooseParser(tc.mode, strings.Fields(tc.argv), nil).(type) {
 		case *terraform:
 			got = "terraform"
 		case *packer:
 			got = "packer"
 		case *vagrant:
 			got = "vagrant"
-			if p.csv {
-				got += " csv"
-			}
 		}
 		if got != tc.want {
 			t.Errorf("--progress %s %s: %q, want %q", tc.mode, tc.argv, got, tc.want)

@@ -227,7 +227,7 @@ func (r *Runner) Run(ctx context.Context, argv []string) int {
 	o := r.Opts.withDefaults()
 	r.exited = nil
 	log := newOutputLog()
-	log.parse = chooseParser(o.Progress, argv)
+	log.parse = chooseParser(o.Progress, argv, os.LookupEnv)
 	if o.Name == "" {
 		o.Name = DefaultName(argv)
 	}

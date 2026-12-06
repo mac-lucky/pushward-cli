@@ -19,10 +19,11 @@ type lineWatcher interface {
 // it starts the first ("Bringing machine 'web' up with 'docker' provider..."),
 // so the card can count them; a machine is up at its "action,up,end" line
 // with --machine-readable, or, when machines come up one after another, once
-// the next one speaks. It also names the machine an error of vagrant's came
-// after, with the error's first sentence.
+// the next one speaks. It also names the machine an error of vagrant's is
+// about, with the error's first sentence.
 type vagrant struct {
-	// csv is true for --machine-readable output.
+	// csv is true once a line of --machine-readable output came, from vagrant
+	// itself or from a script that runs it.
 	csv bool
 	// oneByOne is true when vagrant brings machines up one after another
 	// whatever the provider: --no-parallel or VAGRANT_NO_PARALLEL.
@@ -43,54 +44,87 @@ type vagrant struct {
 	up       map[string]bool
 	// speaker is the machine that spoke last.
 	speaker string
-	// An error of vagrant's is a block of lines of no machine after one
-	// spoke; the last block is the error a failed run ended on. inBlock is
-	// true while one is being read, block holds its first blockLines lines
-	// joined, whyOf is the machine it came after and why its first
-	// sentence, whole once that sentence ended.
-	inBlock    bool
-	block      string
-	blockLines int
-	whyOf, why string
-	whole      bool
+	// errs are the errors a failed run ended on, each with its machine: the
+	// last block of lines of no machine after one spoke or, once machines
+	// that came up side by side are done (batch), the parts of the one error
+	// vagrant ends on, one per machine that failed. cur is the error being
+	// read, nil when none is; head is true after the first line of a part's
+	// heading, which the line that ends it may follow.
+	errs        []*vagrantError
+	cur         *vagrantError
+	batch, head bool
+}
+
+// vagrantError is an error of vagrant's: the machine it is about and the
+// first sentence of its text, read across vagrant's line wraps, whole once
+// that sentence ended.
+type vagrantError struct {
+	of, text, why string
+	lines         int
+	whole         bool
 }
 
 // maxErrorLines bounds the lines of an error read for its first sentence;
 // vagrant wraps its messages at about 70 characters.
 const maxErrorLines = 4
 
-var bringing = regexp.MustCompile(`^Bringing machine '([^']+)' up with '([^']+)' provider\.\.\.$`)
+func (e *vagrantError) add(line string) {
+	if e.whole || e.lines == maxErrorLines {
+		return
+	}
+	e.lines++
+	e.text = strings.TrimSpace(e.text + " " + line)
+	if len(e.text) > maxNameLen {
+		e.text = e.text[:maxNameLen]
+	}
+	e.why, e.whole = firstSentence(e.text)
+}
+
+var (
+	bringing = regexp.MustCompile(`^Bringing machine '([^']+)' up with '([^']+)' provider\.\.\.$`)
+	// csvLine is a line of --machine-readable output: a timestamp, a target
+	// and a type, then the data.
+	csvLine = regexp.MustCompile(`^[0-9]{9,},[^,]*,[a-z][a-z0-9_-]*(,|$)`)
+	// partHead and partHeadEnd are the two lines that head a machine's part
+	// of the error vagrant ends on after bringing machines up side by side,
+	// for an error of vagrant's and for an unexpected one.
+	partHead    = regexp.MustCompile(`^An (?:unexpected )?error occurred (?:while|when) executing the action on the(?: '([^']+)')?$`)
+	partHeadEnd = regexp.MustCompile(`^(?:'([^']+)' )?machine\. Please (?:handle this error then try again|report this as a bug):$`)
+)
+
+// batchError is the first line of the error vagrant ends on once machines
+// that came up side by side are done.
+const batchError = "An error occurred while executing multiple actions in parallel."
 
 // oneAtATime are the providers shipped with vagrant that bring up one
 // machine at a time. docker brings them up side by side, and so may a
 // provider not listed here (libvirt, aws, ...).
 var oneAtATime = []string{"virtualbox", "hyperv"}
 
-func newVagrant(args []string, env func(string) string) *vagrant {
+// newVagrant reads vagrant run with args, in an environment that env looks
+// up. vagrant brings machines up one after another when VAGRANT_NO_PARALLEL
+// is set, even to nothing.
+func newVagrant(args []string, env func(string) (string, bool)) *vagrant {
 	v := &vagrant{furthest: -1, up: map[string]bool{}}
-	for _, a := range args {
-		switch a {
-		case "--machine-readable":
-			v.csv = true
-		case "--no-parallel":
+	v.oneByOne = slices.Contains(args, "--no-parallel")
+	if env != nil {
+		if _, ok := env("VAGRANT_NO_PARALLEL"); ok {
 			v.oneByOne = true
 		}
-	}
-	if env != nil && env("VAGRANT_NO_PARALLEL") != "" {
-		v.oneByOne = true
 	}
 	return v
 }
 
-// candidate: only --machine-readable output has lines in a format. Without
-// it every line goes through as it comes, and printed reads it.
-func (v *vagrant) candidate(b byte) bool { return v.csv && b >= '0' && b <= '9' }
+// candidate: a line of --machine-readable output starts with its timestamp.
+// Any other line goes through as it comes, and printed reads it.
+func (v *vagrant) candidate(b byte) bool { return b >= '0' && b <= '9' }
 
 func (v *vagrant) line(b []byte) ([]byte, bool) {
-	f := strings.SplitN(string(b), ",", 4)
-	if len(f) < 3 || f[2] == "" || strings.Trim(f[0], "0123456789") != "" {
+	if !csvLine.Match(b) {
 		return nil, false
 	}
+	v.csv = true
+	f := strings.SplitN(string(b), ",", 4)
 	target, kind, data := f[1], f[2], ""
 	if len(f) == 4 {
 		data = f[3]
@@ -132,30 +166,70 @@ func (v *vagrant) printed(line string) {
 		v.listed = true
 	}
 	if who := v.speakerOf(line); who != "" {
-		v.speaker, v.inBlock = who, false
+		v.speaker = who
 		if i := slices.Index(v.machines, who); i > v.furthest {
 			v.furthest = i
 		}
+		// A machine's line ends an error, but not the one vagrant ends on
+		// after bringing machines up side by side: one in its middle came
+		// before it, on the other stream.
+		if !v.batch {
+			v.cur = nil
+		}
 		return
 	}
-	if v.speaker == "" {
+	switch {
+	case line == batchError:
+		v.batch, v.head, v.errs, v.cur = true, false, nil, nil
+	case v.batch:
+		v.readPart(line)
+	case v.speaker == "":
 		// vagrant's own lines before any machine spoke: a warning, or an
 		// error with no machine to name.
+	default:
+		if v.cur == nil {
+			v.cur = &vagrantError{of: v.speaker}
+			v.errs = []*vagrantError{v.cur}
+		}
+		v.cur.add(line)
+	}
+}
+
+// readPart reads a line of the error vagrant ends on after bringing machines
+// up side by side, once they are all done:
+//
+//	An error occurred while executing multiple actions in parallel.
+//	Any errors that occurred are shown below.
+//
+//	An error occurred while executing the action on the 'db'
+//	machine. Please handle this error then try again:
+//
+//	A Docker command executed by Vagrant didn't complete successfully!
+//	...
+//
+// with a part like the last for each machine that failed: the machine named
+// in its heading, and its own error after it.
+func (v *vagrant) readPart(line string) {
+	if m := partHead.FindStringSubmatch(line); m != nil {
+		v.cur, v.head = nil, true
+		if len(v.errs) < maxNames {
+			v.cur = &vagrantError{of: m[1]}
+			v.errs = append(v.errs, v.cur)
+		}
 		return
 	}
-	if !v.inBlock {
-		v.inBlock, v.block, v.blockLines, v.whole = true, "", 0, false
-		v.whyOf = v.speaker
+	if v.head {
+		v.head = false
+		if m := partHeadEnd.FindStringSubmatch(line); m != nil {
+			if v.cur != nil && m[1] != "" {
+				v.cur.of = m[1]
+			}
+			return
+		}
 	}
-	if v.whole || v.blockLines == maxErrorLines {
-		return
+	if v.cur != nil {
+		v.cur.add(line)
 	}
-	v.blockLines++
-	v.block = strings.TrimSpace(v.block + " " + line)
-	if len(v.block) > maxNameLen {
-		v.block = v.block[:maxNameLen]
-	}
-	v.why, v.whole = firstSentence(v.block)
 }
 
 // speakerOf returns the machine a line of vagrant's is about: "==> web:
@@ -206,12 +280,15 @@ func (v *vagrant) progress() *progress {
 			p.done = max(v.furthest, 0)
 		}
 	}
-	if v.why != "" {
-		s := v.why
-		if v.whyOf != "" {
-			s = v.whyOf + ": " + s
+	for _, e := range v.errs {
+		if e.why == "" {
+			continue
 		}
-		p.failures = []string{s}
+		s := e.why
+		if e.of != "" {
+			s = e.of + ": " + s
+		}
+		p.failures = append(p.failures, s)
 	}
 	return p
 }
