@@ -8,10 +8,11 @@ import (
 
 // parser reads the machine-readable output of a tool on its stdout.
 type parser interface {
-	// candidate reports whether a line starting with b can be one of the
-	// format's lines. Any other line goes through as it comes, so a prompt
-	// without a newline still shows.
-	candidate(b byte) bool
+	// candidate reports whether a line that starts with b, what came of it
+	// so far (at least a byte, no newline), can be one of the format's
+	// lines. Any other line goes through as it comes, so a prompt without a
+	// newline still shows.
+	candidate(b []byte) bool
 	// line reads one line without its line ending and returns the text to
 	// print in its place (empty to print nothing), or false for a line that
 	// is not in the format.
@@ -137,7 +138,7 @@ type tfEvent struct {
 	} `json:"diagnostic"`
 }
 
-func (t *terraform) candidate(b byte) bool { return b == '{' }
+func (t *terraform) candidate(b []byte) bool { return b[0] == '{' }
 
 func (t *terraform) line(b []byte) ([]byte, bool) {
 	var ev tfEvent

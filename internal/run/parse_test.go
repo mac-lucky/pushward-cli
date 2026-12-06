@@ -506,3 +506,46 @@ func TestVagrantTextDigits(t *testing.T) {
 		}
 	}
 }
+
+// On a terminal, vagrant's text goes out as it comes, as it did before vagrant
+// had a reader: a line redrawn with carriage returns or a prompt with no
+// newline, of vagrant ssh -c, shows at once even when it starts with a digit,
+// as soon as it can't be a line of --machine-readable output. Such a line is
+// held until it ends, and its text printed in its place.
+func TestVagrantTextAsItComes(t *testing.T) {
+	for _, tc := range []struct {
+		writes, printed []string
+	}{
+		{
+			[]string{"1048576 bytes (1.0 MB) copied\r", "2097152 bytes (2.1 MB) copied\r", "\n"},
+			[]string{"1048576 bytes (1.0 MB) copied\r", "2097152 bytes (2.1 MB) copied\r", "\n"},
+		},
+		{
+			[]string{"3 files will be deleted, continue? "},
+			[]string{"3 files will be deleted, continue? "},
+		},
+		// Digits alone may still be the timestamp.
+		{
+			[]string{"1048", "576 bytes copied\r"},
+			[]string{"", "1048576 bytes copied\r"},
+		},
+		{
+			[]string{"1796548928,", "web,ui,info,==> web: Creating", " the container...\n", "2 machines? "},
+			[]string{"", "", "==> web: Creating the container...\n", "2 machines? "},
+		},
+	} {
+		log := newOutputLog()
+		log.parse = newVagrant([]string{"ssh", "-c", "sh"}, nil)
+		var out bytes.Buffer
+		s := newStream(log, &out, log.parse, false)
+		want := ""
+		for i, w := range tc.writes {
+			if _, err := s.Write([]byte(w)); err != nil {
+				t.Fatal(err)
+			}
+			if want += tc.printed[i]; out.String() != want {
+				t.Errorf("%q, after %q: printed %q, want %q", tc.writes, w, out.String(), want)
+			}
+		}
+	}
+}

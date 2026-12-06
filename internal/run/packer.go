@@ -25,7 +25,7 @@ func newPacker() *packer {
 
 var buildErrored = regexp.MustCompile(`^Build '([^']+)' errored[^:]*: (.*)`)
 
-func (p *packer) candidate(b byte) bool { return b >= '0' && b <= '9' }
+func (p *packer) candidate(b []byte) bool { return b[0] >= '0' && b[0] <= '9' }
 
 func (p *packer) line(b []byte) ([]byte, bool) {
 	f := strings.SplitN(string(b), ",", 4)

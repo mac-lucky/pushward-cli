@@ -1,6 +1,7 @@
 package run
 
 import (
+	"bytes"
 	"regexp"
 	"slices"
 	"strings"
@@ -115,9 +116,15 @@ func newVagrant(args []string, env func(string) (string, bool)) *vagrant {
 	return v
 }
 
-// candidate: a line of --machine-readable output starts with its timestamp.
-// Any other line goes through as it comes, and printed reads it.
-func (v *vagrant) candidate(b byte) bool { return b >= '0' && b <= '9' }
+// candidate: a line of --machine-readable output starts with its timestamp,
+// at least nine digits, and a comma. Any other line goes through as it comes
+// once what came of it can't start one, so the text of a command vagrant ssh
+// runs shows as it did without a reader, a line it redraws or a prompt that
+// starts with a digit too; printed reads it.
+func (v *vagrant) candidate(b []byte) bool {
+	digits := len(b) - len(bytes.TrimLeft(b, "0123456789"))
+	return digits == len(b) || digits >= 9 && b[digits] == ','
+}
 
 func (v *vagrant) line(b []byte) ([]byte, bool) {
 	if !csvLine.Match(b) {

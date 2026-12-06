@@ -252,7 +252,7 @@ func (s *stream) Write(p []byte) (int, error) {
 func (s *stream) collect(p []byte, outs [][]byte) [][]byte {
 	emit := !s.raw
 	for len(p) > 0 {
-		if len(s.line) == 0 && !s.pass && !s.parse.candidate(p[0]) {
+		if len(s.line) == 0 && !s.pass && !s.parse.candidate(p[:1]) {
 			s.pass = true
 		}
 		chunk := p
@@ -278,8 +278,17 @@ func (s *stream) collect(p []byte, outs [][]byte) [][]byte {
 			s.line, s.pass = s.line[:0], true
 		default:
 			s.line = append(s.line, chunk...)
-			if i >= 0 {
+			switch {
+			case i >= 0:
 				outs = s.finish(outs, emit)
+			case !s.parse.candidate(s.line):
+				// No line of the format starts like this one: what came of
+				// it goes through, and so does the rest.
+				if emit {
+					outs = append(outs, bytes.Clone(s.line))
+				}
+				s.scan.feed(s.line)
+				s.line, s.pass = s.line[:0], true
 			}
 		}
 	}
