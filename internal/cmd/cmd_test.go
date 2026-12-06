@@ -362,6 +362,65 @@ func TestNotifyOpenURLOnTap(t *testing.T) {
 	}
 }
 
+// A | in --action is part of the title, with no escapes, and
+// --action-description puts the line under a button; --step, --step-count and
+// --step-group place the notification in a form. On notify and schedule
+// create alike. An approval card's --option keeps a | in its title too.
+func TestNotifyStepsAndDescriptions(t *testing.T) {
+	f, srv := newFake(t)
+	f.reply("POST /notifications", 201, `{"id":7}`)
+	f.reply("POST /notifications/scheduled", 201, `{"id":"3","send_at":"2026-09-29T14:00:00Z"}`)
+	long := strings.Repeat("\u00e9", maxActionDescription)
+	for _, base := range [][]string{
+		{"notify", "--title", "a", "--body", "b"},
+		{"schedule", "create", "--in", "2h", "--title", "a", "--body", "b"},
+	} {
+		argv := append(slices.Clone(base), "--action", "beta=Beta|Testers only", "--action", `ab=A\|B test`, "--action", "x=|y",
+			"--action", "all=Everyone", "--action", "none=None",
+			"--action-description", "all=Every user | at once", "--action-description", "none=", "--action-description", "ab="+long,
+			"--step", "1", "--step-count", "2", "--step-group", "release-7f3a")
+		n := len(f.calls)
+		r := runCLI(t, srv, nil, "", argv...)
+		if r.code != 0 || len(f.calls) != n+1 {
+			t.Fatalf("%v: exit %d (%s)", argv, r.code, r.stderr)
+		}
+		b := f.calls[n].Body
+		want := `[{"id":"beta","title":"Beta|Testers only"},{"description":"` + long + `","id":"ab","title":"A\\|B test"},{"id":"x","title":"|y"},` +
+			`{"description":"Every user | at once","id":"all","title":"Everyone"},{"id":"none","title":"None"}]`
+		if got := mustJSON(t, b["actions"]); got != want {
+			t.Errorf("%v: actions %s", base[0], got)
+		}
+		if b["step"] != float64(1) || b["step_count"] != float64(2) || b["step_group"] != "release-7f3a" {
+			t.Errorf("%v: step %v of %v in %v", base[0], b["step"], b["step_count"], b["step_group"])
+		}
+
+		for _, bad := range [][]string{
+			{"--action", "go=Go", "--action-description", "stop=Halt"},
+			{"--action-description", "go=Deploy"},
+			{"--action", "go=Go", "--action-description", "go=" + long + "x"},
+			{"--action", "go=Go", "--action-description", "go"},
+		} {
+			n := len(f.calls)
+			if r := runCLI(t, srv, nil, "", append(slices.Clone(base), bad...)...); r.code != ExitUsage || len(f.calls) != n {
+				t.Errorf("%v %v: exit %d after %d calls (%s), want a usage error before sending", base[0], bad, r.code, len(f.calls)-n, r.stderr)
+			}
+		}
+	}
+	n := len(f.calls)
+	if r := runCLI(t, srv, nil, "", "notify", "--title", "a", "--body", "b", "--step", "first"); r.code != ExitUsage || len(f.calls) != n {
+		t.Errorf("--step first: exit %d after %d calls, want a usage error before sending", r.code, len(f.calls)-n)
+	}
+
+	f.reply("PATCH /activities/rel", 200, `{"slug":"rel","state":"ongoing"}`)
+	r := runCLI(t, srv, nil, "", "activity", "update", "rel", "--template", "approval", "--option", "ship=Ship|now", "--option", "hold=Hold")
+	if r.code != 0 {
+		t.Fatalf("exit %d: %s", r.code, r.stderr)
+	}
+	if got := mustJSON(t, f.calls[len(f.calls)-1].Body); got != `{"content":{"options":[{"id":"ship","title":"Ship|now"},{"id":"hold","title":"Hold"}],"template":"approval"}}` {
+		t.Errorf("patch body %s", got)
+	}
+}
+
 func TestParseMinutes(t *testing.T) {
 	for raw, want := range map[string]int64{
 		"15": 15, "15m": 15, "1h30m": 90, "2h": 120, "1d": 1440, "7d": 10080,

@@ -116,8 +116,9 @@ func newE2ECmd(a *App) *cobra.Command {
 		Long: `With an encryption key, notify, notification send and schedule create
 encrypt the title, subtitle, body and url before the request leaves this
 machine. PushWard stores and forwards only the sealed text, and only devices
-holding the key can read it. Level, sound, actions, metadata, thread, source
-and target stay readable: the server needs them to deliver.
+holding the key can read it. Level, sound, actions (with their descriptions),
+steps, metadata, thread, source and target stay readable: the server needs
+them to deliver.
 
 The key is read from PUSHWARD_E2E_KEY, then from the config file (e2e
 generate --save or e2e import put it there). Create it here or in the

@@ -123,7 +123,9 @@ func TestWidgetFieldsInSpec(t *testing.T) {
 }
 
 // TestNotificationFieldsInSpec does the same for the notification flags that
-// notify and schedule create share.
+// notify and schedule create share, for the keys --action and
+// --action-description set on NotificationAction, which takes no others, and
+// for the length --action-description allows.
 func TestNotificationFieldsInSpec(t *testing.T) {
 	var spec struct {
 		Components struct {
@@ -142,6 +144,22 @@ func TestNotificationFieldsInSpec(t *testing.T) {
 				t.Errorf("--%s sets %s, which %s does not have", f.flag, key, schema)
 			}
 		}
+	}
+	actions, err := buttons("action", []string{"go=Go"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := describeActions(actions, []string{"go=Deploy now"}); err != nil {
+		t.Fatal(err)
+	}
+	props := spec.Components.Schemas["NotificationAction"].Properties
+	for key := range actions[0].(map[string]any) {
+		if props[key] == nil {
+			t.Errorf("--action sets %s, which NotificationAction does not have", key)
+		}
+	}
+	if d, _ := props["description"].(map[string]any); d["maxLength"] != maxActionDescription {
+		t.Errorf("--action-description takes %d characters, NotificationAction.description %v", maxActionDescription, d["maxLength"])
 	}
 }
 

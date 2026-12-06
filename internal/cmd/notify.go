@@ -23,6 +23,7 @@ type notificationInput struct {
 	mediaURL  string
 	mediaType string
 	actions   []string
+	descs     []string
 	meta      []string
 	noPush    bool
 	ack       bool
@@ -40,6 +41,7 @@ func (n *notificationInput) register(c *cobra.Command) {
 	c.Flags().StringVar(&n.mediaURL, "media-url", "", "https media to attach (with --media-type)")
 	c.Flags().StringVar(&n.mediaType, "media-type", "", "media type: image, video or audio")
 	c.Flags().StringArrayVar(&n.actions, "action", nil, "answer button as id=Title (repeatable); makes the notification answerable")
+	c.Flags().StringArrayVar(&n.descs, "action-description", nil, "line under an --action button in the PushWard app, as id=text (repeatable, up to 256 characters)")
 	c.Flags().StringArrayVar(&n.meta, "meta", nil, "metadata key=value (repeatable)")
 	c.Flags().BoolVar(&n.noPush, "no-push", false, "store in the inbox without pushing to devices")
 	c.Flags().BoolVar(&n.ack, "ack", false, "repeat the notification until someone acknowledges it on a device or it expires")
@@ -74,10 +76,15 @@ func (n *notificationInput) build(a *App, cmd *cobra.Command) (map[string]any, e
 		}
 		conv["media"] = map[string]any{"url": n.mediaURL, "type": n.mediaType}
 	}
+	var actions []any
 	if len(n.actions) > 0 {
-		if conv["actions"], err = buttons("action", n.actions); err != nil {
+		if actions, err = buttons("action", n.actions); err != nil {
 			return nil, err
 		}
+		conv["actions"] = actions
+	}
+	if err := describeActions(actions, n.descs); err != nil {
+		return nil, err
 	}
 	if len(n.meta) > 0 {
 		if conv["metadata"], err = pairMap("meta", n.meta); err != nil {
@@ -172,6 +179,17 @@ tapped, then prints the answer (exit 7 if nobody answers in time):
 
   pushward notify --title "Deploy to prod?" --body "v2.4.0" \
     --action deploy=Deploy --action skip=Skip --wait 15m --jq .action_id
+
+--action-description id=text puts a line under the button with that id in
+the PushWard app. A form of several questions goes out one notification
+each, all with the same --step-count and the same --step-group (a new one
+for every form), and each with its own --step, so the app goes from one
+question to the next in place:
+
+  pushward notify --title "Release" --body "Which channel first?" \
+    --action beta=Beta --action all=Everyone \
+    --action-description 'beta=Testers only' \
+    --step 1 --step-count 2 --step-group release-7f3a
 
 With --ack it repeats until someone acknowledges it on a device or it
 expires; --wait then blocks until it is acknowledged (exit 7 otherwise), and

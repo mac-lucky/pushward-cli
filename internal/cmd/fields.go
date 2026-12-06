@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -334,6 +335,38 @@ func buttons(flag string, vals []string) ([]any, error) {
 	return list, nil
 }
 
+// maxActionDescription is the most characters the API takes in an action's
+// description.
+const maxActionDescription = 256
+
+// describeActions sets each --action-description id=text as the description
+// of the action with that id, the line under its button. An empty text sets
+// nothing.
+func describeActions(actions []any, vals []string) error {
+	ps, err := pairs("action-description", vals)
+	if err != nil {
+		return err
+	}
+	for i, p := range ps {
+		if n := utf8.RuneCountInString(p[1]); n > maxActionDescription {
+			return usagef("--action-description %s: %d characters, at most %d", p[0], n, maxActionDescription)
+		}
+		found := false
+		for _, a := range actions {
+			if b := a.(map[string]any); b["id"] == p[0] {
+				found = true
+				if p[1] != "" {
+					b["description"] = p[1]
+				}
+			}
+		}
+		if !found {
+			return usagef("--action-description %q: no --action has the id %s", vals[i], p[0])
+		}
+	}
+	return nil
+}
+
 var activityContentFields = slices.Concat([]field{
 	{"template", "content.template", kString, "template: generic, timer (also accepted as countdown), steps, alert, gauge, timeline, board, log, media, approval, checklist, code, queue"},
 	{"text", "content.state", kString, "status text on the card (content.state)"},
@@ -407,6 +440,9 @@ var notificationBaseFields = []field{
 	{"source-name", "source_display_name", kString, "source name shown to the user"},
 	{"activity", "activity_slug", kString, "link to an activity by slug"},
 	{"volume", "volume", kNumber, "critical alert volume from 0 to 1"},
+	{"step", "step", kInt, "a form of several questions, one notification each: this one's number, 1 to --step-count"},
+	{"step-count", "step_count", kInt, "how many questions the form has, up to 20 (with --step and --step-group)"},
+	{"step-group", "step_group", kString, "the form's id, the same on each of its questions and new for every form (up to 64 characters)"},
 }
 
 var widgetContentFields = []field{

@@ -267,11 +267,11 @@ func TestGHAWaitForAnswer(t *testing.T) {
 	f, srv := newFake(t)
 	f.reply("POST /notifications", 201, `{"id":8,"answerable":true}`)
 	f.reply("GET /notifications/answers/8", 200, `{"notification_id":8,"status":"answered","action_id":"skip","text":"not today"}`)
-	env, out := ghaEnv(t, map[string]string{"token": "hlk", "title": "Deploy?", "body": "v2", "actions": "deploy=Deploy\nskip=Skip", "wait": "5m"})
+	env, out := ghaEnv(t, map[string]string{"token": "hlk", "title": "Deploy?", "body": "v2", "actions": "deploy=Deploy\nskip=Skip | later", "wait": "5m"})
 	if r := runCLI(t, srv, env, "", "gha"); r.code != 0 {
 		t.Fatalf("exit %d\n%s", r.code, r.stdout)
 	}
-	if got := mustJSON(t, f.calls[0].Body["actions"]); got != `[{"id":"deploy","title":"Deploy"},{"id":"skip","title":"Skip"}]` {
+	if got := mustJSON(t, f.calls[0].Body["actions"]); got != `[{"id":"deploy","title":"Deploy"},{"id":"skip","title":"Skip | later"}]` {
 		t.Errorf("actions %s", got)
 	}
 	o := readOutputs(t, out)
