@@ -27,7 +27,9 @@ bare flag or =true keeps its old meaning (the highest level; for
 --notifications, send when the default key itself can only send) and =false
 means none; next to another level flag each needs a level of its own.
 --devices, --sharing and --account none|read|manage reach the account's own
-devices, shares and settings. Those three are opt-in: every key starts at
+devices, shares and settings, and --schedules none|read lets a key list every
+scheduled notification of the account (other keys' and the app's without their
+actions) instead of only its own. Those four are opt-in: every key starts at
 none on them, the default key too, and only the app raises them, so the
 default key can pass on only what the app gave it. A key can also be limited
 to activity and widget slugs and given an expiry.
@@ -35,6 +37,7 @@ to activity and widget slugs and given an expiry.
   pushward key create backup --notifications=send --activity-slugs 'backup-*' --jq .key
   pushward key create alerts --activities none --notifications=send
   pushward key create dashboard --activities read --widgets=read --expires 90d
+  pushward key update 0b6f0c1e-5a3d-4c1f-9d0a-6f2e8b7c4a11 --schedules read
   pushward key list
   pushward key revoke 0b6f0c1e-5a3d-4c1f-9d0a-6f2e8b7c4a11`,
 	}
@@ -67,6 +70,7 @@ var keyLevels = []struct {
 	{"devices", []string{"none", "read", "manage"}, false, "device level: none, read (devices and what they follow) or manage (also rename, remove, follow and unfollow)"},
 	{"sharing", []string{"none", "read", "manage"}, false, "sharing level: none, read (list shares) or manage (also grant, change and revoke them)"},
 	{"account", []string{"none", "read", "manage"}, false, "account level: none, read (onboarding, email recipients, mutes) or manage (also nickname, setup tips, recipients and mutes)"},
+	{"schedules", []string{"none", "read"}, false, "scheduled-notification level: none (the key lists only the ones it scheduled) or read (every one of the account, other keys' and the app's without their actions)"},
 }
 
 // orgKeyLevels are the levels an organization key can have, the ones before

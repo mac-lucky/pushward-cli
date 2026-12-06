@@ -129,6 +129,7 @@ func TestOrgUsageErrors(t *testing.T) {
 		{"org", "key", "roll", testKeyID, "-q"},
 		{"org", "key", "create", "ci", "--notifications", "true"},
 		{"org", "key", "create", "ci", "--devices", "read"},
+		{"org", "key", "create", "ci", "--schedules", "read"},
 		{"org", "key", "update", "not-a-uuid", "--widgets", "read"},
 		{"org", "key", "update", testKeyID},
 		{"org", "tag", "devices", "t1"},

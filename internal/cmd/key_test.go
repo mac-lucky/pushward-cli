@@ -184,6 +184,8 @@ func TestKeyPermissionLevels(t *testing.T) {
 		{[]string{"key", "update", testKeyID, "--widgets=read"}, `{"permissions":{"widgets":"read"}}`},
 		{[]string{"key", "update", testKeyID, "--scope", "activity:manage", "--widgets=read"}, `{"permissions":{"activities":"manage","widgets":"read"}}`},
 		{[]string{"key", "update", testKeyID, "--all-widgets", "--no-expiry"}, `{"expires_at":null,"widget_slugs":[]}`},
+		{[]string{"key", "update", testKeyID, "--schedules", "read"}, `{"permissions":{"schedules":"read"}}`},
+		{[]string{"key", "create", "n", "--notifications=send", "--schedules", "read"}, `{"name":"n","permissions":{"activities":"update","notifications":"send","schedules":"read"}}`},
 	} {
 		f.calls = nil
 		r := runCLI(t, srv, nil, "", append(tc.argv, "--jq", ".id")...)
@@ -215,6 +217,7 @@ func TestKeyPermissionLevels(t *testing.T) {
 		{"key", "update", testKeyID, "--all-widgets", "--widget-slugs", "a"},
 		{"key", "update", testKeyID, "--no-expiry", "--expires", "1d"},
 		{"key", "create", "n", "--expires", "whenever"},
+		{"key", "update", testKeyID, "--schedules", "manage"},
 		// A level word taken as the name, or a stray level anywhere.
 		{"key", "create", "--widgets", "read"},
 		{"key", "create", "--notifications", "send", "backup"},
