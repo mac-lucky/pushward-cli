@@ -5,17 +5,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
+	"unicode/utf8"
 
 	"github.com/mac-lucky/pushward-cli/internal/api"
 )
@@ -626,6 +629,10 @@ func TestFallbackNotificationWins(t *testing.T) {
 	if got := mustJSON(t, n["actions"]); got != `[{"authentication_required":true,"id":"allow","title":"Allow"},{"authentication_required":true,"id":"always","title":"Always allow"},{"destructive":true,"id":"deny","title":"Deny"}]` {
 		t.Errorf("actions %s", got)
 	}
+	// A prompt is one question: no step fields.
+	if got := keysOf(n); got != "actions body collapse_id level subtitle thread_id title" {
+		t.Errorf("notification keys %s", got)
+	}
 	if !f.ended() {
 		t.Error("the card that lost was not ended")
 	}
@@ -704,6 +711,12 @@ func TestCardEndsAfterARetract(t *testing.T) {
 	}
 	if r := f.retracted(); len(r) != 2 || r[0] != asked[0]["collapse_id"] || r[1] != asked[2]["collapse_id"] {
 		t.Errorf("retracted %v", r)
+	}
+	// The questions stay one form across the new collapse id.
+	for i, n := range asked {
+		if n["step"] != float64(i+1) || n["step_count"] != float64(3) || n["step_group"] != asked[0]["step_group"] || n["step_group"] == nil {
+			t.Errorf("notification %d: step %v of %v, group %v", i, n["step"], n["step_count"], n["step_group"])
+		}
 	}
 }
 
@@ -989,7 +1002,7 @@ func TestNotificationAnswersWithTextAndStrayActions(t *testing.T) {
 	if len(asked) != 2 || asked[0]["title"] != "Claude Code asks (1/3)" || asked[1]["title"] != "Claude Code asks (2/3)" {
 		t.Fatalf("notifications %+v", asked)
 	}
-	if got := asked[0]["body"]; got != "Which database should we use?\nPostgres: Relational, already in prod\nSQLite: One file\nDynamoDB: Managed" {
+	if got := asked[0]["body"]; got != "Which database should we use?" {
 		t.Errorf("body %q", got)
 	}
 	if got := mustJSON(t, asked[0]["actions"]); !strings.HasSuffix(got, `{"id":"q1other","text_input":true,"text_input_placeholder":"Type an answer","title":"Other"}]`) {
@@ -1008,6 +1021,189 @@ func TestNotificationAnswersWithTextAndStrayActions(t *testing.T) {
 	out, _ = run(t, f, o, nil, Claude, askInput(q))
 	if !strings.Contains(out, `"answers":{"Which database?":"CockroachDB"}`) {
 		t.Errorf("stdout %s", out)
+	}
+}
+
+// With no card, each question of an ask goes out as one step of a form: step
+// and step_count, and a step_group of the ask's own on all of them. An
+// option's description goes with its action, so the body is the question
+// alone. The same questions asked again are another form.
+func TestQuestionNotificationsAreSteps(t *testing.T) {
+	answer := func(n int, _ map[string]any) (string, string, time.Duration) {
+		return map[int]string{1: "q1o2", 2: "q2o2", 3: "q3o1"}[n], "", time.Second
+	}
+	f := newFakeAPI()
+	f.createStatus = 402
+	f.notifAnswer = answer
+	out, logs := run(t, f, away(), nil, Claude, askInput(questionsJSON))
+	if !strings.Contains(out, `"answers":{"Notify the team?":"Slack","Ship it today?":"No","Which database should we use?":"SQLite"}`) {
+		t.Fatalf("stdout %s\nlog:\n%s", out, logs)
+	}
+	asked := f.asked()
+	if len(asked) != 3 {
+		t.Fatalf("%d notifications\nlog:\n%s", len(asked), logs)
+	}
+	group, _ := asked[0]["step_group"].(string)
+	if group == "" || len(group) > 64 || group == asked[0]["collapse_id"] {
+		t.Errorf("step_group %q next to collapse_id %v", group, asked[0]["collapse_id"])
+	}
+	other := func(q int) string {
+		return fmt.Sprintf(`{"id":"q%dother","text_input":true,"text_input_placeholder":"Type an answer","title":"Other"}`, q)
+	}
+	want := []struct{ title, body, actions string }{
+		{"Claude Code asks (1/3)", "Which database should we use?",
+			`[{"description":"Relational, already in prod","id":"q1o1","title":"Postgres"},{"description":"One file","id":"q1o2","title":"SQLite"},{"description":"Managed","id":"q1o3","title":"DynamoDB"},` + other(1) + `]`},
+		{"Claude Code asks (2/3)", "Ship it today?",
+			`[{"id":"q2o1","title":"Yes, tag and push it to production now"},{"description":"Wait for Monday","id":"q2o2","title":"No"},` + other(2) + `]`},
+		{"Claude Code asks (3/3)", "Notify the team?",
+			`[{"id":"q3o1","title":"Slack"},{"id":"q3o2","title":"Email"},` + other(3) + `]`},
+	}
+	for i, n := range asked {
+		if n["step"] != float64(i+1) || n["step_count"] != float64(3) || n["step_group"] != group {
+			t.Errorf("question %d: step %v of %v, group %v", i+1, n["step"], n["step_count"], n["step_group"])
+		}
+		if n["title"] != want[i].title || n["body"] != want[i].body {
+			t.Errorf("question %d: title %q, body %q", i+1, n["title"], n["body"])
+		}
+		if got := mustJSON(t, n["actions"]); got != want[i].actions {
+			t.Errorf("question %d actions\n got  %s\n want %s", i+1, got, want[i].actions)
+		}
+	}
+
+	f = newFakeAPI()
+	f.createStatus = 402
+	f.notifAnswer = answer
+	run(t, f, away(), nil, Claude, askInput(questionsJSON))
+	if again := f.asked(); len(again) != 3 || again[0]["step_group"] == group || again[2]["step_group"] != again[0]["step_group"] {
+		t.Errorf("asked again: %+v, first ask's group %s", again, group)
+	}
+
+	// One question is no form.
+	f = newFakeAPI()
+	f.createStatus = 402
+	f.notifAnswer = answer
+	run(t, f, away(), nil, Claude, askInput(`[`+yesNo+`]`))
+	if asked := f.asked(); len(asked) != 1 || keysOf(asked[0]) != "actions body collapse_id level subtitle thread_id title" {
+		t.Errorf("one question: %+v", asked)
+	}
+}
+
+// The body holds 512 runes of the question next to at most five actions and
+// 256 next to more, since each action's answer link takes room in the push.
+// A sealed body holds 256 whatever the actions: its envelope is larger than
+// the text. A description is one line of at most 256 runes.
+func TestQuestionNotificationText(t *testing.T) {
+	long := strings.Repeat("Is this the one to pick? ", 30)
+	cjk := strings.Repeat("\u3053\u308c\u3067\u3044\u3044\uff1f", 100)
+	for _, c := range []struct {
+		question string
+		options  int
+		sealed   bool
+		want     int
+	}{
+		{long, 2, false, 512}, {long, 4, false, 512}, {long, 5, false, 256}, {long, 12, false, 256},
+		{long, 2, true, 256}, {cjk, 4, true, 256}, {long, 12, true, 256},
+	} {
+		q := question{Question: c.question}
+		for j := range c.options {
+			q.Options = append(q.Options, questionOption{Label: fmt.Sprintf("Pick %d", j+1)})
+		}
+		body := questionRounds(Claude, []question{q}, c.sealed)[0].body
+		if n := utf8.RuneCountInString(body); n != c.want || !strings.HasSuffix(body, "...") {
+			t.Errorf("%d options and Other, sealed %v: a body of %d runes, want %d", c.options, c.sealed, n, c.want)
+		}
+	}
+
+	q := question{Question: "Which?", Options: []questionOption{
+		{Label: "A", Description: "first line\n\n  second line "},
+		{Label: "B", Description: strings.Repeat("long ", 60)},
+		{Label: "C"},
+	}}
+	opts := questionRounds(Claude, []question{q}, false)[0].options
+	if d := opts[0].description; d != "first line second line" {
+		t.Errorf("description %q", d)
+	}
+	if d := opts[1].description; utf8.RuneCountInString(d) != 256 || !strings.HasSuffix(d, "...") {
+		t.Errorf("description of %d runes", utf8.RuneCountInString(d))
+	}
+	if d := opts[2].description; d != "" {
+		t.Errorf("description %q", d)
+	}
+
+	// Sealed, the descriptions are lines of the body and on no action.
+	rd := questionRounds(Claude, []question{q}, true)[0]
+	if want := "Which?\nA: first line second line\nB: " + strings.TrimSpace(strings.Repeat("long ", 60)); rd.body != cut(want, 256) {
+		t.Errorf("sealed body %q", rd.body)
+	}
+	for _, o := range rd.options {
+		if o.description != "" {
+			t.Errorf("sealed %s has description %q", o.id, o.description)
+		}
+	}
+}
+
+// An option's description is masked with its label in front, as the line
+// label: description, so a value only the label names is masked as well. A
+// match that runs from the label into the description masks all of it.
+func TestDescriptionMaskedWithItsLabel(t *testing.T) {
+	secret := "abc123" + "def456ghi789"
+	q := question{Question: "Which credentials?", Options: []questionOption{
+		{Label: "Use existing token", Description: secret},
+		{Label: "Existing STRIPE_SECRET", Description: secret},
+		{Label: "token=", Description: secret},
+		{Label: "Postgres", Description: "token: " + secret},
+		{Label: "SQLite", Description: "One file"},
+	}}
+	var got []string
+	for _, o := range questionRounds(Claude, []question{q}, false)[0].options {
+		got = append(got, o.description)
+	}
+	if want := []string{"***", "***", "***", "token: ***", "One file"}; !slices.Equal(got, want) {
+		t.Errorf("descriptions %q, want %q", got, want)
+	}
+	body := questionRounds(Claude, []question{q}, true)[0].body
+	if strings.Contains(body, secret[6:]) {
+		t.Errorf("sealed body %q", body)
+	}
+}
+
+// With an encryption key set, the title, subtitle and body are sealed and
+// the actions are not, so the descriptions stay in the body, as lines under
+// the question, and the actions carry none. The steps still go out.
+func TestSealedQuestionNotifications(t *testing.T) {
+	f := newFakeAPI()
+	f.createStatus = 402
+	f.notifAnswer = func(n int, _ map[string]any) (string, string, time.Duration) {
+		return map[int]string{1: "q1o2", 2: "q2o2", 3: "q3o1"}[n], "", time.Second
+	}
+	var out string
+	synctest.Test(t, func(t *testing.T) {
+		r, _ := newRunner(f, away())
+		r.Sealed = func() bool { return true }
+		out = string(r.Hook(context.Background(), Claude, strings.NewReader(askInput(questionsJSON))))
+	})
+	if !strings.Contains(out, `"answers":{"Notify the team?":"Slack","Ship it today?":"No","Which database should we use?":"SQLite"}`) {
+		t.Fatalf("stdout %s", out)
+	}
+	asked := f.asked()
+	if len(asked) != 3 {
+		t.Fatalf("%d notifications", len(asked))
+	}
+	bodies := []string{
+		"Which database should we use?\nPostgres: Relational, already in prod\nSQLite: One file\nDynamoDB: Managed",
+		"Ship it today?\nNo: Wait for Monday",
+		"Notify the team?",
+	}
+	for i, n := range asked {
+		if n["body"] != bodies[i] {
+			t.Errorf("question %d: body %q", i+1, n["body"])
+		}
+		if got := mustJSON(t, n["actions"]); strings.Contains(got, "description") {
+			t.Errorf("question %d actions %s", i+1, got)
+		}
+		if n["step"] != float64(i+1) || n["step_count"] != float64(3) || n["step_group"] == nil || n["step_group"] != asked[0]["step_group"] {
+			t.Errorf("question %d: step %v of %v, group %v", i+1, n["step"], n["step_count"], n["step_group"])
+		}
 	}
 }
 
@@ -1113,8 +1309,11 @@ func TestSecretsAreMaskedOnTheWayOut(t *testing.T) {
 	o := away()
 	o.Via = "notification"
 	out, _ := run(t, f, o, nil, Claude, askInput(q))
-	if got := f.asked()[0]["body"]; got != "Use API_KEY=*** for prod?\nYes: token: ***" {
+	if got := f.asked()[0]["body"]; got != "Use API_KEY=*** for prod?" {
 		t.Errorf("question body %q", got)
+	}
+	if got := mustJSON(t, f.asked()[0]["actions"]); !strings.HasPrefix(got, `[{"description":"token: ***","id":"q1o1","title":"Yes"},{"id":"q1o2","title":"No"},`) {
+		t.Errorf("question actions %s", got)
 	}
 	// The questions go back unmasked, the answer keyed by the real text.
 	if !strings.Contains(out, `"answers":{"Use API_KEY=`+secret+` for prod?":"Yes"}`) || !strings.Contains(out, `"description":"token: `+secret+`"`) {
@@ -1124,6 +1323,20 @@ func TestSecretsAreMaskedOnTheWayOut(t *testing.T) {
 	run(t, f, away(), nil, Claude, askInput(q))
 	if s := f.steps()[0]["state"]; s != "Use API_KEY=*** for prod?" {
 		t.Errorf("card state %v", s)
+	}
+
+	// A curl -u split over lines only matches once the lines are joined.
+	curl := `[{"question":"Run this?\ncurl https://example.com/api \\\n  -u admin:` + secret + `","header":"Run","options":[{"label":"Yes","description":""},{"label":"No","description":""}],"multiSelect":false}]`
+	f = newFakeAPI()
+	f.notifAnswer = func(int, map[string]any) (string, string, time.Duration) { return "q1o1", "", time.Second }
+	run(t, f, o, nil, Claude, askInput(curl))
+	if got, _ := f.asked()[0]["body"].(string); strings.Contains(got, secret) || !strings.Contains(got, "admin:***") {
+		t.Errorf("multi-line question body %q", got)
+	}
+	f = newFakeAPI()
+	run(t, f, away(), nil, Claude, askInput(curl))
+	if s, _ := f.steps()[0]["state"].(string); strings.Contains(s, secret) {
+		t.Errorf("multi-line card state %q", s)
 	}
 
 	// Option labels are masked on the card's buttons and the notification's;
@@ -1880,6 +2093,11 @@ func mustJSON(t *testing.T, v any) string {
 	return string(b)
 }
 
+// keysOf is the keys of m, sorted and space-separated.
+func keysOf(m map[string]any) string {
+	return strings.Join(slices.Sorted(maps.Keys(m)), " ")
+}
+
 // The hook is cancelled (Esc ended the turn) while the card is being
 // created: the notification and the notice that would follow never leave,
 // so neither the round nor the next Stop at the desk spends a retract.
@@ -2041,4 +2259,14 @@ func TestSendCutAfterTheWriteIsTakenBack(t *testing.T) {
 			t.Errorf("notices %d, retracted %v; want the notice taken back", len(n), r)
 		}
 	})
+}
+
+// A readable question body keeps to bodyBytes as well as its runes: 512 runes
+// of CJK text would leave the answer links no room in the push.
+func TestAWideQuestionKeepsToItsBytes(t *testing.T) {
+	qs := []question{{Question: strings.Repeat("\u554f", 600), Options: []questionOption{{Label: "A"}, {Label: "B"}}}}
+	body := questionRounds(Claude, qs, false)[0].body
+	if len(body) > bodyBytes || len(body) < bodyBytes-3 || !utf8.ValidString(body) {
+		t.Errorf("body of %d bytes, valid %v", len(body), utf8.ValidString(body))
+	}
 }

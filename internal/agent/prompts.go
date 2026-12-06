@@ -8,6 +8,9 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"github.com/mac-lucky/pushward-cli/internal/cardtext"
 )
 
 // maxQuestions is the most steps one approval card walks through.
@@ -147,7 +150,7 @@ func (r *Runner) questions(ctx context.Context, in Input) []byte {
 // askQuestions asks the questions in order and returns the answer to each:
 // the full label of the chosen option, or the text typed for Other.
 func (r *Runner) askQuestions(ctx context.Context, agent Agent, in Input, qs []question) ([]string, outcome) {
-	rounds := questionRounds(agent, qs)
+	rounds := questionRounds(agent, qs, r.sealed())
 	replies, out := r.newAsk(agent, in).run(ctx, rounds)
 	if out != answered {
 		return nil, out
@@ -161,16 +164,23 @@ func (r *Runner) askQuestions(ctx context.Context, agent Agent, in Input, qs []q
 
 // questionRounds puts each question on the card as its text alone: a details
 // row would show it on one line, cut short on the Lock Screen, and its value
-// would read like an answer.
-func questionRounds(agent Agent, qs []question) []round {
+// would read like an answer. In the notification an option's description
+// goes on its action, under the button, and the body is the question. When
+// sealed, the actions would carry the descriptions readable next to the
+// encrypted text, so they stay in the body, a line each under the question,
+// as they were before actions took them.
+func questionRounds(agent Agent, qs []question, sealed bool) []round {
 	steps := 0
 	if len(qs) >= 2 {
 		steps = len(qs)
 	}
 	rounds := make([]round, len(qs))
 	for i, q := range qs {
+		// Masked before and after the lines are joined: some patterns need the
+		// raw rows, others (a curl -u split over lines) only match joined.
+		asked := maskSecrets(oneLine(maskSecrets(q.Question)))
 		rd := round{
-			question: cut(oneLine(maskSecrets(q.Question)), 256),
+			question: cut(asked, 256),
 			other:    fmt.Sprintf("q%dother", i+1),
 			steps:    steps,
 		}
@@ -178,27 +188,61 @@ func questionRounds(agent Agent, qs []question) []round {
 			rd.step = i + 1
 		}
 		rd.title = stepTitle(agent.Name()+" asks", rd.step, steps)
-		body := []string{oneLine(q.Question)}
+		lines := []string{oneLine(q.Question)}
 		for j, o := range q.Options {
 			label := oneLine(o.Label)
 			if label == "" {
 				label = fmt.Sprintf("Option %d", j+1)
 			}
 			opt := option{id: fmt.Sprintf("q%do%d", i+1, j+1), title: cut(maskSecrets(label), 24), label: o.Label}
+			if d := oneLine(o.Description); d != "" {
+				d = maskDescription(label, d)
+				if sealed {
+					lines = append(lines, label+": "+d)
+				} else {
+					opt.description = d
+				}
+			}
 			if len(q.Options) >= 3 {
 				// The card needs an icon on every option once there are
 				// three; numbers read in order on its compact tiles.
 				opt.icon = fmt.Sprintf("mdi:numeric-%d-circle", j+1)
 			}
 			rd.options = append(rd.options, opt)
-			if d := oneLine(o.Description); d != "" {
-				body = append(body, label+": "+d)
-			}
 		}
-		rd.body = cut(maskSecrets(strings.Join(body, "\n")), 256)
+		if sealed {
+			rd.body = cut(maskSecrets(strings.Join(lines, "\n")), bodyRunes)
+		} else {
+			rd.body = cutBytes(cut(asked, rd.bodyCap()), bodyBytes)
+		}
 		rounds[i] = rd
 	}
 	return rounds
+}
+
+// cutBytes is s cut at a rune boundary to at most n bytes.
+func cutBytes(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
+// maskDescription masks an option's description with its label in front, as
+// the line label: description, so a value only the label names ("Use
+// existing token") is masked too, and returns the description's part, one
+// line of at most 256 runes. When a match runs from the label into the
+// description, the whole description is masked.
+func maskDescription(label, d string) string {
+	lead := maskSecrets(label) + ": "
+	m, ok := strings.CutPrefix(maskSecrets(lead+d), lead)
+	if !ok {
+		return cardtext.Masked
+	}
+	return cut(oneLine(m), 256)
 }
 
 // answer is the text a reply gives the agent.
@@ -291,11 +335,22 @@ var ErrNoAnswer = errors.New("no answer in time")
 // SampleQuestions are what pushward agent test asks.
 var SampleQuestions = []struct {
 	Question, Header string
-	Options          []string
+	Options          []questionOption
 }{
-	{"Which database should the demo use?", "Database", []string{"Postgres", "SQLite", "MySQL"}},
-	{"Run the migrations now?", "Migrations", []string{"Yes", "Not yet"}},
-	{"How should the release go out?", "Release", []string{"Tag and push", "Draft only", "Skip it"}},
+	{"Which database should the demo use?", "Database", []questionOption{
+		{"Postgres", "A server next to the app"},
+		{"SQLite", "One file, nothing to run"},
+		{"MySQL", "What production runs"},
+	}},
+	{"Run the migrations now?", "Migrations", []questionOption{
+		{"Yes", "Before the demo starts"},
+		{"Not yet", "Leave the schema as it is"},
+	}},
+	{"How should the release go out?", "Release", []questionOption{
+		{"Tag and push", "Publish it right away"},
+		{"Draft only", "Write the notes, publish nothing"},
+		{"Skip it", "No release this time"},
+	}},
 }
 
 // Answer is one question of a test and the answer it got.
@@ -312,10 +367,7 @@ func (r *Runner) Test(ctx context.Context, cwd string) ([]Answer, error) {
 	}
 	qs := make([]question, len(SampleQuestions))
 	for i, s := range SampleQuestions {
-		qs[i] = question{Question: s.Question, Header: s.Header}
-		for _, o := range s.Options {
-			qs[i].Options = append(qs[i].Options, questionOption{Label: o})
-		}
+		qs[i] = question{Question: s.Question, Header: s.Header, Options: s.Options}
 	}
 	toolInput, err := json.Marshal(map[string]any{"questions": qs})
 	if err != nil {

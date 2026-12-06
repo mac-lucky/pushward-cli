@@ -239,6 +239,12 @@ func (a *App) agentRunner(opts agent.Options, logger *log.Logger) *agent.Runner 
 		p, _ := panes.Detect()
 		return p
 	}}
+	// directCall seals with the key loadE2EKey finds; a key that does not
+	// parse sends nothing, so it counts as sealed as well.
+	r.Sealed = func() bool {
+		k, _, err := a.loadE2EKey()
+		return k != nil || err != nil
+	}
 	if keyErr == nil {
 		if dir, err := config.Dir(); err == nil {
 			r.KeyCache = agent.NewKeyCache(filepath.Join(dir, agentKeyCache), c.BaseURL, c.Token)

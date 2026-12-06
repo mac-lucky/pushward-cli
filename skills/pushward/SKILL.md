@@ -111,6 +111,13 @@ Actions must not carry a URL if you want the answer back. To let them type a rep
 button with a text field, `-F 'actions[]={"id":"reply","title":"Reply","text_input":true}'`,
 and read the reply with `--jq .text`.
 
+`--action-description` puts a line under a button in the PushWard app (not on Lock Screen
+buttons): `--action merge=Merge --action-description 'merge=Squash into main'`.
+Questions that belong together, sent one after another, can be one form:
+`--step 1 --step-count 3 --step-group <id>` on the first, then the same count and the same
+id on the other two, the step counting up, and the app moves from one to the next in place.
+Every form gets an id of its own. Both need CLI 1.22.0.
+
 To ask several questions and act on each answer as it comes, wait on all of them at once.
 Take the cursor before you send anything, keep the id of every send, then read the answers
 that come after the cursor:

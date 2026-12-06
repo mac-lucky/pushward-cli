@@ -156,6 +156,41 @@ func TestAgentHookSealsNotifications(t *testing.T) {
 	}
 }
 
+// A question's option descriptions go on its actions, which are never
+// sealed, so with an encryption key they stay in the sealed body instead.
+func TestAgentHookSealsQuestionDescriptions(t *testing.T) {
+	const ask = `{"session_id":"s5","cwd":"/home/u/webapp","hook_event_name":"PreToolUse","tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Which migration?","header":"DB","options":[{"label":"Drop","description":"Drops the customers table"},{"label":"Keep","description":""}],"multiSelect":false}]}}`
+	for _, key := range []string{"", testE2EKey} {
+		f, srv := newFake(t)
+		t.Setenv("PUSHWARD_E2E_KEY", key)
+		createRoute(f, false, 201, `{}`)
+		f.reply("POST /notifications", 201, `{"id":5,"answerable":true}`)
+		f.reply("GET /notifications/answers/5", 200, `{"notification_id":5,"status":"answered","action_id":"q1o2"}`)
+		r := runCLI(t, srv, nil, ask, "agent", "hook", "claude", "--desk", "away", "--via", "notification")
+		if r.code != 0 || !strings.Contains(r.stdout, `"answers":{"Which migration?":"Keep"}`) {
+			t.Fatalf("key %q: exit %d stdout %q stderr %s", key, r.code, r.stdout, r.stderr)
+		}
+		sent := sentTo(f, "POST", "/notifications")
+		if len(sent) != 1 {
+			t.Fatalf("key %q: %d notifications", key, len(sent))
+		}
+		b := sent[0].Body
+		actions := mustJSON(t, b["actions"])
+		if key == "" {
+			if b["body"] != "Which migration?" || !strings.HasPrefix(actions, `[{"description":"Drops the customers table","id":"q1o1","title":"Drop"},`) {
+				t.Errorf("readable: body %q, actions %s", b["body"], actions)
+			}
+			continue
+		}
+		if m := openSent(t, key, b); m.Body != "Which migration?\nDrop: Drops the customers table" {
+			t.Errorf("sealed body %q", m.Body)
+		}
+		if strings.Contains(actions, "description") || strings.Contains(mustJSON(t, b), "customers") {
+			t.Errorf("a description went out readable: %v", b)
+		}
+	}
+}
+
 // PUSHWARD_AGENT_<FLAG> sets a flag the command line leaves out.
 func TestAgentHookFlagsFromEnv(t *testing.T) {
 	f, srv := newFake(t)

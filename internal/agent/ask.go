@@ -47,6 +47,16 @@ const (
 	threadID = "pushward-agent"
 	// endedTTL is how long, in seconds, an ended card stays on the account.
 	endedTTL = 60
+	// A question's notification body holds bodyRunes, or roomyBodyRunes when
+	// it has at most roomyActions actions: every action's signed answer link
+	// shares the push's 4 KB with the body. A sealed body keeps to bodyRunes
+	// whatever the actions: its envelope is a third larger than the text.
+	bodyRunes      = 256
+	roomyBodyRunes = 512
+	roomyActions   = 5
+	// The push's limit is in bytes: 512 runes of CJK text are three times
+	// that, so a readable body also ends at bodyBytes.
+	bodyBytes = 1024
 )
 
 type outcome int
@@ -66,8 +76,12 @@ type option struct {
 	// text, the answer given to the agent and, masked, the notification's
 	// button.
 	title, label string
-	style, icon  string
-	destructive  bool
+	// description is the line the PushWard app shows under the option in
+	// the notification, masked; the card has no room for it. A sealed
+	// notification has it in its body instead.
+	description string
+	style, icon string
+	destructive bool
 	// unlock asks for the device to be unlocked before the answer counts.
 	unlock bool
 }
@@ -106,6 +120,36 @@ func (rd round) fitsCard() bool {
 		}
 	}
 	return true
+}
+
+// buttons are the options the notification has an action for: ten actions
+// at most, the typed answer's included, and none for the option the typed
+// answer stands for.
+func (rd round) buttons() []option {
+	most := 10
+	if rd.other != "" {
+		most--
+	}
+	out := make([]option, 0, min(len(rd.options), most))
+	for _, o := range rd.options[:min(len(rd.options), most)] {
+		if o.id != rd.otherFor {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+// bodyCap is how many runes of text the round's notification body has room
+// for next to its actions.
+func (rd round) bodyCap() int {
+	n := len(rd.buttons())
+	if rd.other != "" {
+		n++
+	}
+	if n <= roomyActions {
+		return roomyBodyRunes
+	}
+	return bodyRunes
 }
 
 // final reports whether the server ends the card once this round is
@@ -163,6 +207,10 @@ type ask struct {
 	// the session: the retract, a delayed silent push, could take the new
 	// notification down.
 	collapse string
+	// stepGroup links the notifications of a multi-question ask, so the
+	// PushWard app moves from one question to the next in place. Unlike the
+	// collapse id it stays the same for the whole ask.
+	stepGroup string
 
 	// cardUp: the card is on the server and has not ended.
 	cardUp bool
@@ -187,13 +235,14 @@ type ask struct {
 func (r *Runner) newAsk(agent Agent, in Input) *ask {
 	slug := in.slug()
 	return &ask{
-		r:        r,
-		agent:    agent,
-		in:       in,
-		slug:     slug,
-		collapse: slug + "-" + rand.Text(),
-		deadline: time.Now().Add(r.Opts.MaxWait),
-		noCard:   r.Opts.Via == "notification",
+		r:         r,
+		agent:     agent,
+		in:        in,
+		slug:      slug,
+		collapse:  slug + "-" + rand.Text(),
+		stepGroup: slug + "-" + rand.Text(),
+		deadline:  time.Now().Add(r.Opts.MaxWait),
+		noCard:    r.Opts.Via == "notification",
 	}
 }
 
@@ -604,15 +653,9 @@ func (a *ask) startCounts(ctx context.Context) startCount {
 // notify sends the round as an actionable notification and returns its id.
 // Its actions carry no url, so the server records the tap.
 func (a *ask) notify(ctx context.Context, rd round) (string, bool) {
-	most := 10
-	if rd.other != "" {
-		most--
-	}
-	actions := make([]map[string]any, 0, min(len(rd.options), most)+1)
-	for _, o := range rd.options[:min(len(rd.options), most)] {
-		if o.id == rd.otherFor {
-			continue
-		}
+	buttons := rd.buttons()
+	actions := make([]map[string]any, 0, len(buttons)+1)
+	for _, o := range buttons {
 		// A blank label gets the card's "Option N": the server refuses an
 		// action with no title.
 		title := cut(oneLine(maskSecrets(o.label)), 64)
@@ -620,6 +663,9 @@ func (a *ask) notify(ctx context.Context, rd round) (string, bool) {
 			title = o.title
 		}
 		m := map[string]any{"id": o.id, "title": title}
+		if o.description != "" {
+			m["description"] = o.description
+		}
 		if o.destructive {
 			m["destructive"] = true
 		}
@@ -641,6 +687,11 @@ func (a *ask) notify(ctx context.Context, rd round) (string, bool) {
 	}
 	if repo := a.in.repo(); repo != "" {
 		n["subtitle"] = repo
+	}
+	if rd.steps >= 2 {
+		n["step"] = rd.step
+		n["step_count"] = rd.steps
+		n["step_group"] = a.stepGroup
 	}
 	if err := ctx.Err(); err != nil {
 		// Nothing would leave, and withdraw would retract what never went out.

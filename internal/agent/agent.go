@@ -133,9 +133,18 @@ type Runner struct {
 	// the hook's environment; nil, or nil from it, leaves plan reviews in
 	// the terminal.
 	Pane func() pane.Pane
+	// Sealed reports whether Call encrypts a notification's title, subtitle
+	// and body before it leaves, an encryption key being set; nil means it
+	// does not. A question's option descriptions then stay in its body,
+	// since actions go out readable.
+	Sealed func() bool
 
 	keyOnce sync.Once
 	keyErr  error
+}
+
+func (r *Runner) sealed() bool {
+	return r.Sealed != nil && r.Sealed()
 }
 
 func (r *Runner) logf(format string, args ...any) {

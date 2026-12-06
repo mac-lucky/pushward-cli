@@ -112,6 +112,9 @@ func TestPlanReviewFeedbackFromTheNotification(t *testing.T) {
 	if got := mustJSON(t, n["actions"]); got != want {
 		t.Errorf("actions\n got  %s\n want %s", got, want)
 	}
+	if got := keysOf(n); got != "actions body collapse_id level subtitle thread_id title" {
+		t.Errorf("notification keys %s", got)
+	}
 	// The retract after the answer, and nothing else.
 	if len(f.notices()) != 0 {
 		t.Errorf("notices %+v", f.notices())
