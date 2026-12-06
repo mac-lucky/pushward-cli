@@ -60,18 +60,21 @@ func (p *packer) line(b []byte) ([]byte, bool) {
 }
 
 // packerPhase is the step a line of packer's starts, 0 for none. Provision
-// starts when the communicator connects (SSH, WinRM, docker) or, for a
-// build without one, when a provisioner starts; Export at the first
-// post-processor. packer prints nothing between the provisioners and the
-// post-processors, so stopping the machine and converting its disk count to
-// Provision.
+// starts when the communicator connects or, for a build without one, when a
+// provisioner starts; Export at the first post-processor. SSH and WinRM name
+// themselves ("Using SSH communicator to connect") before they wait for the
+// machine to boot, which is still Build, and say when they connected; the
+// docker communicator connects as it names itself. packer prints nothing
+// between the provisioners and the post-processors, so stopping the machine
+// and converting its disk count to Provision.
 func packerPhase(l string) int {
 	switch {
 	case strings.Contains(l, "Running post-processor:"):
 		return 3
 	case strings.Contains(l, "Connected to SSH!"),
 		strings.Contains(l, "Connected to WinRM!"),
-		strings.Contains(l, "communicator to connect"),
+		strings.Contains(l, "Using docker communicator to connect"),
+		strings.Contains(l, "Using dockerWindowsContainer communicator to connect"),
 		strings.Contains(l, "Provisioning with "),
 		strings.Contains(l, "Running local shell script:"):
 		return 2

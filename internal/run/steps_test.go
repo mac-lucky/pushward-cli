@@ -222,6 +222,14 @@ func TestStepsCards(t *testing.T) {
 			`{"current_step":2,"icon":"terminal","state":"image.null.base: installing packages","step_labels":["Build","Provision","Export"],"template":"steps","total_steps":3}`},
 		"packer null builder done": {"packer build -machine-readable .", "packer-build.csv", Options{Template: "steps"}, 0, &done,
 			`{"accent_color":"green","current_step":3,"icon":"checkmark.circle.fill","progress":1,"state":"Done in 4m12s","step_labels":["Build","Provision","Export"],"subtitle":"image.null.base: Did not export anything. This is the null builder","template":"steps","total_steps":3}`},
+		// SSH: packer names the communicator, then waits for the machine to
+		// answer, which is still Build; Provision once it connected.
+		"packer waiting for ssh": {"packer build -machine-readable .", "packer-ssh.csv", Options{Template: "steps"}, 2, nil,
+			`{"current_step":1,"icon":"terminal","state":"null.ssh: Waiting for SSH to become available...","step_labels":["Build","Provision","Export"],"template":"steps","total_steps":3}`},
+		"packer connected to ssh": {"packer build -machine-readable .", "packer-ssh.csv", Options{Template: "steps"}, 3, nil,
+			`{"current_step":2,"icon":"terminal","state":"null.ssh: Connected to SSH!","step_labels":["Build","Provision","Export"],"template":"steps","total_steps":3}`},
+		"packer ssh timeout": {"packer build -machine-readable .", "packer-ssh-fail.csv", Options{Template: "steps"}, 0, &failed,
+			`{"accent_color":"red","current_step":1,"icon":"xmark.circle.fill","state":"Failed (exit 1) after 36s","step_labels":["Build","Provision","Export"],"subtitle":"Failed build null.ssh: Timeout waiting for SSH.","template":"steps","total_steps":3}`},
 		// One unlabelled step per machine, auto from two machines.
 		"vagrant listing": {"vagrant up --provider=docker --no-parallel", "vagrant-up-seq.txt", Options{}, 3, nil,
 			`{"direction":"up","icon":"terminal","show_ruler":false,"start_date":1796515563,"state":"Bringing machine 'cache' up with 'docker' provider...","template":"countdown"}`},

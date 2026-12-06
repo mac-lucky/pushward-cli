@@ -1,0 +1,10 @@
+1796553369,,ui,say,==> null.ssh: Using SSH communicator to connect: 127.0.0.1
+1796553369,,ui,say,==> null.ssh: Waiting for SSH to become available...
+1796553384,,ui,error,==> null.ssh: Timeout waiting for SSH.
+1796553384,,ui,error,Build 'null.ssh' errored after 15 seconds 3 milliseconds: Timeout waiting for SSH.
+1796553384,,ui,say,\n==> Wait completed after 15 seconds 3 milliseconds
+1796553384,,error-count,1
+1796553384,,ui,error,\n==> Some builds didn't complete successfully and had errors:
+1796553384,null.ssh,error,Timeout waiting for SSH.
+1796553384,,ui,error,--> null.ssh: Timeout waiting for SSH.
+1796553384,,ui,say,\n==> Builds finished but no artifacts were created.

@@ -33,7 +33,9 @@ import (
 // terraform-apply-nochange applies the terraform configuration a second
 // time, with nothing to apply. packer-docker: the docker builder, two shell
 // provisioners and a docker-tag post-processor; -fail's second provisioner
-// exits 1. vagrant: one machine (vagrant-up-one), three one after another
+// exits 1. packer-ssh: the null builder with an SSH communicator to a
+// container whose sshd started a few seconds after packer; -fail's host has
+// no sshd, so SSH times out. vagrant: one machine (vagrant-up-one), three one after another
 // (--no-parallel, -seq), side by side (-parallel), side by side with
 // --machine-readable (-mr), and three whose second image does not exist,
 // one after another (-fail, -fail-mr) and side by side (-fail-parallel,
