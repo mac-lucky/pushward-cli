@@ -1,0 +1,7 @@
+- hosts: all
+  tasks:
+    - name: Check the disk
+      ansible.builtin.command: df -h /
+      changed_when: false
+    - name: Wait for the app
+      ansible.builtin.command: sleep 60

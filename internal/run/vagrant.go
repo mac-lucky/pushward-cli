@@ -9,7 +9,7 @@ import (
 
 // lineWatcher is a parser that also reads every line the command printed,
 // on stdout and stderr, as the card sees it: escapes taken out, the human
-// text of a parsed line in its place.
+// text of a parsed line in its place, and a blank line as "".
 type lineWatcher interface {
 	printed(line string)
 }
@@ -45,12 +45,20 @@ type vagrant struct {
 	up       map[string]bool
 	// speaker is the machine that spoke last.
 	speaker string
+	// provisioning is true while a provisioner runs: vagrant's last line
+	// of its own about a machine said it started one. Some, like ansible,
+	// print their tool's text without the machine's name, and vagrant's
+	// error comes right after it.
+	provisioning bool
+	// gap is true when a blank line came after the last line that was not.
+	gap bool
 	// errs are the errors a failed run ended on, each with its machine: the
-	// last block of lines of no machine after one spoke or, once machines
-	// that came up side by side are done (batch), the parts of the one error
-	// vagrant ends on, one per machine that failed. cur is the error being
-	// read, nil when none is; head is true after the first line of a part's
-	// heading, which the line that ends it may follow.
+	// first paragraph of the last block of lines of no machine after one
+	// spoke, or the block's last paragraph while a provisioner runs, or,
+	// once machines that came up side by side are done (batch), the parts
+	// of the one error vagrant ends on, one per machine that failed. cur is
+	// the error being read, nil when none is; head is true after the first
+	// line of a part's heading, which the line that ends it may follow.
 	errs        []*vagrantError
 	cur         *vagrantError
 	batch, head bool
@@ -58,7 +66,7 @@ type vagrant struct {
 
 // vagrantError is an error of vagrant's: the machine it is about and the
 // first sentence of its text, read across vagrant's line wraps, whole once
-// that sentence ended.
+// that sentence or its paragraph ended.
 type vagrantError struct {
 	of, text, why string
 	lines         int
@@ -160,6 +168,17 @@ func vagrantText(s string) string {
 }
 
 func (v *vagrant) printed(line string) {
+	if line == "" {
+		// A paragraph ended, and with it the first sentence of an error read
+		// so far.
+		v.gap = true
+		if v.cur != nil && v.cur.lines > 0 {
+			v.cur.whole = true
+		}
+		return
+	}
+	gap := v.gap
+	v.gap = false
 	if m := bringing.FindStringSubmatch(line); m != nil {
 		if !v.listed && len(v.machines) <= MaxSteps {
 			v.machines = append(v.machines, m[1])
@@ -176,6 +195,9 @@ func (v *vagrant) printed(line string) {
 		v.speaker = who
 		if i := slices.Index(v.machines, who); i > v.furthest {
 			v.furthest = i
+		}
+		if rest, ok := strings.CutPrefix(line, "==> "+who+": "); ok {
+			v.provisioning = strings.HasPrefix(rest, "Running provisioner: ")
 		}
 		// A machine's line ends an error, but not the one vagrant ends on
 		// after bringing machines up side by side: one in its middle came
@@ -194,7 +216,10 @@ func (v *vagrant) printed(line string) {
 		// vagrant's own lines before any machine spoke: a warning, or an
 		// error with no machine to name.
 	default:
-		if v.cur == nil {
+		// vagrant's error starts the block, and its other paragraphs say more
+		// (Command:, Stderr:, ...). While a provisioner runs, its tool's own
+		// paragraphs may come first: then the last one is vagrant's error.
+		if v.cur == nil || gap && v.provisioning {
 			v.cur = &vagrantError{of: v.speaker}
 			v.errs = []*vagrantError{v.cur}
 		}

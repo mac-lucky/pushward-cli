@@ -265,6 +265,12 @@ func TestStepsCards(t *testing.T) {
 			`{"direction":"up","icon":"terminal","progress":0.3333333333333333,"show_ruler":false,"state":"==> db: Creating the container...","subtitle":"1 of 3 machines","template":"generic"}`},
 		"vagrant countdown failed": {"vagrant up --provider=docker --no-parallel", "vagrant-up-fail.txt", Options{Template: "countdown"}, 0, &failed,
 			`{"accent_color":"red","direction":"up","icon":"xmark.circle.fill","progress":1,"show_ruler":false,"state":"Failed (exit 1) after 36s","subtitle":"db: A Docker command executed by Vagrant didn't complete successfully!","template":"generic"}`},
+		// ansible's own text comes unprefixed before vagrant's error: the
+		// card names vagrant's error, not ansible's warnings or banners.
+		"vagrant ansible failed": {"vagrant up --provider=docker", "vagrant-up-ansible-fail.txt", Options{}, 0, &failed,
+			`{"accent_color":"red","direction":"up","icon":"xmark.circle.fill","progress":1,"show_ruler":false,"state":"Failed (exit 1) after 36s","subtitle":"web: Ansible failed to complete successfully.","template":"generic"}`},
+		"vagrant ansible stopped": {"vagrant up --provider=docker", "vagrant-up-ansible-stop.txt", Options{}, 0, &stopped,
+			`{"accent_color":"#8E8E93","direction":"up","icon":"stop.circle.fill","progress":1,"show_ruler":false,"state":"Stopped (SIGINT) after 3s","subtitle":"web: [ERROR]: User interrupted execution Ansible failed to complete successfully.","template":"generic"}`},
 		// Steps the user declares, one run per step on one card.
 		"declared running": {"./backup.sh", "vagrant-up-one.txt", Options{Step: 1, Steps: 2, StepLabels: []string{"Archive", "Verify"}}, 2, nil,
 			`{"current_step":1,"icon":"terminal","state":"==> web: Creating and configuring docker networks...","step_labels":["Archive","Verify"],"template":"steps","total_steps":2}`},
@@ -449,13 +455,21 @@ func TestVagrantRunFails(t *testing.T) {
 	if err := os.Unsetenv("VAGRANT_NO_PARALLEL"); err != nil {
 		t.Fatal(err)
 	}
+	const docker = "db: A Docker command executed by Vagrant didn't complete successfully!"
 	for _, tc := range []struct {
 		file, flag string
 		// steps is the template auto ends on.
 		steps string
+		// failure is the card's subtitle and the notification's first line,
+		// last the end of the notification.
+		failure, last string
 	}{
-		{"vagrant-up-fail.txt", "--no-parallel", "steps"},
-		{"vagrant-up-fail-parallel.txt", "--parallel", "generic"},
+		{"vagrant-up-fail.txt", "--no-parallel", "steps", docker, "Stdout:"},
+		{"vagrant-up-fail-parallel.txt", "--parallel", "generic", docker, "Stdout:"},
+		// The last lines are ansible's recap and vagrant's error.
+		{"vagrant-up-ansible-fail.txt", "--no-parallel", "generic", "web: Ansible failed to complete successfully.",
+			"web : ok=2 changed=0 unreachable=0 failed=1 skipped=0 rescued=0 ignored=0\n" +
+				"Ansible failed to complete successfully. Any error output should be\nvisible above. Please fix these errors and try again."},
 	} {
 		vg := fakeTool(t, "vagrant", tc.file, 1)
 		for _, tmpl := range []string{"auto", "countdown"} {
@@ -466,7 +480,7 @@ func TestVagrantRunFails(t *testing.T) {
 			}
 			ups := f.sent("updateActivity")
 			end := content(ups[len(ups)-1])
-			if end["subtitle"] != "db: A Docker command executed by Vagrant didn't complete successfully!" {
+			if end["subtitle"] != tc.failure {
 				t.Errorf("%s %s: end %v", tc.file, tmpl, end)
 			}
 			if want := map[string]string{"auto": tc.steps, "countdown": "generic"}[tmpl]; end["template"] != want {
@@ -477,7 +491,7 @@ func TestVagrantRunFails(t *testing.T) {
 				t.Fatalf("%s %s: %d notifications", tc.file, tmpl, len(n))
 			}
 			body, _ := n[0].body["body"].(string)
-			if !strings.HasPrefix(body, "db: A Docker command executed by Vagrant didn't complete successfully!\n") || !strings.HasSuffix(body, "Stdout:") {
+			if !strings.HasPrefix(body, tc.failure+"\n") || !strings.HasSuffix(body, tc.last) {
 				t.Errorf("%s %s: body %q", tc.file, tmpl, body)
 			}
 		}

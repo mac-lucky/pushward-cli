@@ -1,0 +1,45 @@
+Bringing machine 'web' up with 'docker' provider...
+==> web: Creating and configuring docker networks...
+==> web: Creating the container...
+    web:   Name: pwrt-ans-web
+    web:  Image: pwrt-ans-guest
+    web:   Port: 127.0.0.1:2222:22
+    web:  
+    web: Container created: 26da618ce5bf8abb
+==> web: Enabling network interfaces...
+==> web: Starting container...
+==> web: Waiting for machine to boot. This may take a few minutes...
+    web: SSH address: 127.0.0.1:2222
+    web: SSH username: vagrant
+    web: SSH auth method: private key
+==> web: Machine booted and ready!
+==> web: Running provisioner: ansible...
+    web: Running ansible-playbook...
+[WARNING]: Deprecation warnings can be disabled by setting `deprecation_warnings=False` in ansible.cfg.
+[DEPRECATION WARNING]: The '--inventory-file' argument is deprecated. This feature will be removed from ansible-core version 2.23. Use -i or --inventory instead.
+
+PLAY [all] *********************************************************************
+
+TASK [Gathering Facts] *********************************************************
+[WARNING]: Host 'web' is using the discovered Python interpreter at '/usr/bin/python3.13', but future installation of another Python interpreter could cause a different interpreter to be discovered. See https://docs.ansible.com/ansible-core/2.19/reference_appendices/interpreter_discovery.html for more information.
+ok: [web]
+
+TASK [Check the disk] **********************************************************
+ok: [web]
+
+TASK [Install the app] *********************************************************
+[ERROR]: Task failed: Action failed: the app package is not in the repository
+Origin: /srv/app/site.yml:6:7
+
+4       ansible.builtin.command: df -h /
+5       changed_when: false
+6     - name: Install the app
+        ^ column 7
+
+fatal: [web]: FAILED! => {"changed": false, "msg": "the app package is not in the repository"}
+
+PLAY RECAP *********************************************************************
+web                        : ok=2    changed=0    unreachable=0    failed=1    skipped=0    rescued=0    ignored=0   
+
+Ansible failed to complete successfully. Any error output should be
+visible above. Please fix these errors and try again.

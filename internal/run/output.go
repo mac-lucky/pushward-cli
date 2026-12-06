@@ -32,7 +32,7 @@ type outputLog struct {
 	line   string
 	recent []string
 	// parse reads the progress, from stdout's lines in its format and, for
-	// a lineWatcher, from every line printed.
+	// a lineWatcher, from every line printed, blank ones too.
 	parse parser
 	// keys masks a private key printed line by line, which the masking of
 	// the card's text, a few lines at a time, would miss once its BEGIN line
@@ -61,6 +61,13 @@ func (l *outputLog) finished(s string) {
 		l.recent = l.recent[:recentLines-1]
 	}
 	l.recent = append(l.recent, s)
+}
+
+// blank hands a blank line to a lineWatcher; the card keeps none.
+func (l *outputLog) blank() {
+	if w, ok := l.parse.(lineWatcher); ok {
+		w.printed("")
+	}
 }
 
 // partial records the line being written.
@@ -167,6 +174,8 @@ func (s *scanner) feed(b []byte) {
 			s.seg, s.prev = s.seg[:0], ""
 			if line != "" {
 				s.log.finished(line)
+			} else {
+				s.log.blank()
 			}
 		case c == '\r':
 			if t := strings.TrimSpace(string(s.seg)); t != "" {

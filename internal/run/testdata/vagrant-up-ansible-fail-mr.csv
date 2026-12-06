@@ -1,0 +1,30 @@
+1796555273,web,metadata,provider,docker
+1796555273,,ui,info,Bringing machine 'web' up with 'docker' provider...
+1796555273,web,action,up,start
+1796555274,web,ui,info,==> web: Creating and configuring docker networks...
+1796555274,web,ui,output,==> web: Creating the container...
+1796555274,web,ui,detail,    web:   Name: pwrt-ans-web
+1796555274,web,ui,detail,    web:  Image: pwrt-ans-guest
+1796555274,web,ui,detail,    web:   Port: 127.0.0.1:2222:22
+1796555274,web,ui,detail,    web:  \n    web: Container created: 56add1a37cc94725
+1796555274,web,ui,info,==> web: Enabling network interfaces...
+1796555274,web,ui,output,==> web: Starting container...
+1796555274,web,ui,output,==> web: Waiting for machine to boot. This may take a few minutes...
+1796555274,web,ui,detail,    web: SSH address: 127.0.0.1:2222
+1796555274,web,ui,detail,    web: SSH username: vagrant
+1796555274,web,ui,detail,    web: SSH auth method: private key
+1796555275,web,ui,output,==> web: Machine booted and ready!
+1796555278,web,ui,info,==> web: Running provisioner: ansible...
+1796555278,web,ui,detail,    web: Running ansible-playbook...
+1796555278,,ui,detail,[WARNING]: Deprecation warnings can be disabled by setting `deprecation_warnings=False` in ansible.cfg.\n[DEPRECATION WARNING]: The '--inventory-file' argument is deprecated. This feature will be removed from ansible-core version 2.23. Use -i or --inventory instead.\n
+1796555278,,ui,detail,\nPLAY [all] *********************************************************************\n
+1796555278,,ui,detail,\nTASK [Gathering Facts] *********************************************************\n
+1796555279,,ui,detail,[WARNING]: Host 'web' is using the discovered Python interpreter at '/usr/bin/python3.13'%!(VAGRANT_COMMA) but future installation of another Python interpreter could cause a different interpreter to be discovered. See https://docs.ansible.com/ansible-core/2.19/reference_appendices/interpreter_discovery.html for more information.\n
+1796555279,,ui,detail,ok: [web]\n
+1796555279,,ui,detail,\nTASK [Check the disk] **********************************************************\n
+1796555279,,ui,detail,ok: [web]\n\nTASK [Install the app] *********************************************************\n
+1796555279,,ui,detail,[ERROR]: Task failed: Action failed: the app package is not in the repository\nOrigin: /srv/app/site.yml:6:7\n\n4       ansible.builtin.command: df -h /\n5       changed_when: false\n6     - name: Install the app\n        ^ column 7\n\nfatal: [web]: FAILED! => {"changed": false%!(VAGRANT_COMMA) "msg": "the app package is not in the repository"}\n
+1796555279,,ui,detail,\nPLAY RECAP *********************************************************************\n
+1796555279,,ui,detail,web                        : ok=2    changed=0    unreachable=0    failed=1    skipped=0    rescued=0    ignored=0   \n\n
+1796555279,,ui,error,Ansible failed to complete successfully. Any error output should be\nvisible above. Please fix these errors and try again.
+1796555279,,error-exit,VagrantPlugins::Ansible::Errors::AnsibleCommandFailed,Ansible failed to complete successfully. Any error output should be\nvisible above. Please fix these errors and try again.

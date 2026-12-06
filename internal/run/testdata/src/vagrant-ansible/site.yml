@@ -1,0 +1,8 @@
+- hosts: all
+  tasks:
+    - name: Check the disk
+      ansible.builtin.command: df -h /
+      changed_when: false
+    - name: Install the app
+      ansible.builtin.fail:
+        msg: the app package is not in the repository

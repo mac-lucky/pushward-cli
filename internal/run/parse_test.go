@@ -39,7 +39,9 @@ import (
 // (--no-parallel, -seq), side by side (-parallel), side by side with
 // --machine-readable (-mr), and three whose second image does not exist,
 // one after another (-fail, -fail-mr) and side by side (-fail-parallel,
-// -fail-parallel-mr).
+// -fail-parallel-mr). vagrant-ansible: one machine with sshd, provisioned by
+// ansible (ansible-core 2.19) whose second task fails (-fail, -fail-mr), and
+// the slow playbook stopped with Ctrl-C while a task runs (-stop).
 
 func fixture(t *testing.T, name string) []byte {
 	t.Helper()
@@ -322,6 +324,15 @@ func TestVagrantFixtures(t *testing.T) {
 		{"vagrant-up-mr.csv", "", 3, 3, nil},
 		{"vagrant-up-fail-parallel-mr.csv", "", 2, 3,
 			[]string{"db: A Docker command executed by Vagrant didn't complete successfully!"}},
+		// ansible prints the playbook's text unprefixed, warnings and play
+		// banners, before vagrant's error: that error is the failure.
+		{"vagrant-up-ansible-fail.txt", "up --provider=docker", 0, 0,
+			[]string{"web: Ansible failed to complete successfully."}},
+		{"vagrant-up-ansible-fail-mr.csv", "up --provider=docker --machine-readable", 0, 0,
+			[]string{"web: Ansible failed to complete successfully."}},
+		// Ctrl-C: ansible's own line comes right before vagrant's error.
+		{"vagrant-up-ansible-stop.txt", "up --provider=docker", 0, 0,
+			[]string{"web: [ERROR]: User interrupted execution Ansible failed to complete successfully."}},
 	} {
 		data := fixture(t, tc.file)
 		csv := strings.HasSuffix(tc.file, ".csv")
@@ -423,6 +434,16 @@ func TestVagrantError(t *testing.T) {
 		},
 		"before any machine": {"There are errors in the configuration of this machine. Please fix\nthe following errors and try again:\n", ""},
 		"no sentence":        {"==> db: Starting...\nfailed with\nno end\n", "db: failed with no end"},
+		// A sentence does not run on past its paragraph, and vagrant's later
+		// paragraphs say more about the error: the first one is it.
+		"paragraphs": {"==> db: Starting...\nfailed with\n\nno end\n\nStderr: boom.\n", "db: failed with"},
+		// While a provisioner runs, its tool's text may come first, without
+		// the machine's name: vagrant's error is the last paragraph.
+		"provisioner": {"==> web: Running provisioner: ansible...\n    web: Running ansible-playbook...\n[WARNING]: A warning.\n\nPLAY [all] ***\n\n" +
+			"Ansible failed to complete successfully. Any error output should be\nvisible above.\n", "web: Ansible failed to complete successfully."},
+		// The provisioner is done once vagrant says something else about the
+		// machine.
+		"after provisioning": {"==> web: Running provisioner: shell...\n==> web: Machine booted and ready!\nThe first paragraph.\n\nThe second one.\n", "web: The first paragraph."},
 		// Machines that came up side by side: one error at the end, a part
 		// per machine that failed, an unexpected error's heading wrapped
 		// before the machine.
@@ -441,6 +462,13 @@ func TestVagrantError(t *testing.T) {
 		if got := strings.Join(p.failures, "|"); got != tc.want {
 			t.Errorf("%s: %q, want %q", name, got, tc.want)
 		}
+	}
+	// Stopped while the playbook ran, before vagrant printed anything more
+	// (a SIGTERM ends it at once): the task it stopped in, not the warnings
+	// the playbook began with.
+	_, log := feed(t, newVagrant([]string{"up"}, nil), false, upTo(t, "vagrant-up-ansible-stop.txt", 30), 64)
+	if _, _, p := log.snapshot(); len(p.failures) != 1 || !strings.HasPrefix(p.failures[0], "web: TASK [Wait for the app] ***") {
+		t.Errorf("stopped in a task: %q", p.failures)
 	}
 }
 
