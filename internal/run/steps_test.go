@@ -442,6 +442,13 @@ func TestCheckTemplate(t *testing.T) {
 // came up one after another or side by side.
 func TestVagrantRunFails(t *testing.T) {
 	needShell(t)
+	// Run reads the environment, where VAGRANT_NO_PARALLEL set to anything
+	// would make the side by side run count as one after another. Setenv
+	// restores it after the test.
+	t.Setenv("VAGRANT_NO_PARALLEL", "")
+	if err := os.Unsetenv("VAGRANT_NO_PARALLEL"); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		file, flag string
 		// steps is the template auto ends on.
