@@ -21,7 +21,7 @@ RUN CGO_ENABLED=0 go build -trimpath \
 # image's user: anything but root cannot write $GITHUB_OUTPUT or the mounted
 # workspace. The binary is a one-shot client with no listener. For plain
 # docker run, pass --user 65532 to drop root.
-FROM gcr.io/distroless/static-debian12@sha256:d75cdd72874d4790092fcb1b058493ecf6bb5bf2b2b897045b00ff01d91843f2
+FROM gcr.io/distroless/static-debian13@sha256:4c2cd1dee442c9a99924a378c7c126fac8fef14771579ef567c3f2bdd7a5122a
 
 ARG VERSION=dev
 ARG COMMIT_SHA=unknown
