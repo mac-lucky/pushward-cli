@@ -4,7 +4,7 @@ go 1.27.2
 
 require (
 	github.com/creack/pty v1.1.24
-	github.com/itchyny/gojq v0.12.20
+	github.com/itchyny/gojq v0.12.21
 	github.com/kballard/go-shellquote v0.0.0-20180428030007-95032a82bc51
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.1.0
