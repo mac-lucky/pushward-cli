@@ -54,3 +54,33 @@ func TestCodexLeftToItsReviewer(t *testing.T) {
 		t.Errorf("stdout %q", out)
 	}
 }
+
+// A turn that ends with a subagent or a workflow running goes on by itself;
+// any other task is named in the title.
+func TestFinishedWithWorkInTheBackground(t *testing.T) {
+	stop := func(tasks string) string {
+		return `{"session_id":"s","cwd":"/home/u/api","hook_event_name":"Stop","last_assistant_message":"ok","background_tasks":[` + tasks + `],"session_crons":[]}`
+	}
+	const (
+		shell    = `{"id":"b1","type":"shell","status":"running","command":"npm run dev"}`
+		subagent = `{"id":"a1","type":"subagent","status":"running","agent_type":"Explore"}`
+		workflow = `{"id":"w1","type":"workflow","status":"running","name":"review"}`
+	)
+	for tasks, want := range map[string]string{
+		"":                     "Claude Code finished",
+		shell:                  "Claude Code finished, 1 background task still running",
+		shell + "," + shell:    "Claude Code finished, 2 background tasks still running",
+		subagent:               "",
+		shell + "," + workflow: "",
+	} {
+		f := newFakeAPI()
+		run(t, f, away(), nil, Claude, stop(tasks))
+		n := f.notices()
+		switch {
+		case want == "" && len(f.calls) != 0:
+			t.Errorf("%s: calls %+v", tasks, f.calls)
+		case want != "" && (len(n) != 1 || n[0]["title"] != want):
+			t.Errorf("%s: notices %+v", tasks, n)
+		}
+	}
+}

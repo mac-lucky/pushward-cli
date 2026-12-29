@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -188,12 +189,36 @@ func dialogTime(name string) time.Time {
 }
 
 // finished sends a notice when a turn ends, with the agent's last message.
+// A turn that ends with a subagent or a workflow still running has only
+// paused: Claude goes on by itself once it reports, so nothing is sent until
+// the turn after that. A shell command may as well be a server that runs all
+// day, so the notice goes out and says what still runs.
 func (r *Runner) finished(ctx context.Context, agent Agent, in Input) {
+	if in.resumes() {
+		// Back at the desk the last notice still goes.
+		if r.Opts.Notices == "away" && r.atDesk(ctx) {
+			r.takeBackNotice(ctx, in)
+		}
+		r.logf("%s: notice: the session goes on by itself, nothing sent", in.noticeID())
+		return
+	}
 	msg := ""
 	if in.LastAssistantMessage != nil {
 		msg = *in.LastAssistantMessage
 	}
-	r.notice(ctx, in, agent.Name()+" finished", msg, "Done")
+	title := agent.Name() + " finished"
+	if n := len(in.BackgroundTasks); n > 0 {
+		title += ", " + plural(n, "background task") + " still running"
+	}
+	r.notice(ctx, in, title, msg, "Done")
+}
+
+// resumes reports whether the session goes on without the user: a subagent
+// or a workflow of it still runs.
+func (in Input) resumes() bool {
+	return slices.ContainsFunc(in.BackgroundTasks, func(t backgroundTask) bool {
+		return t.Type == "subagent" || t.Type == "workflow"
+	})
 }
 
 // notice sends a plain notification, only while the user is away from the
