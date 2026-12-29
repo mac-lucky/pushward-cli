@@ -38,9 +38,10 @@ func newAgentCmd(a *App) *cobra.Command {
 		Use:   "agent",
 		Short: "Answer Claude Code and Codex prompts from your phone",
 		Long: `Claude Code and Codex run pushward as a hook. A permission prompt, or a
-question Claude asks, goes to your phone as an approval Live Activity, and
-your answer goes back to the agent. When no device shows the card within
-15s, the same question comes as a notification with buttons.
+question or a plan of Claude's, goes to your phone as an approval Live
+Activity, and your answer goes back to the agent. When no device shows the
+card within 15s, the same question comes as a notification with buttons.
+What Codex's automatic reviewer decides is left to it.
 
 When you used the computer in the last 90s, the prompt stays in the
 terminal, and using it while a prompt waits on the phone brings the prompt
@@ -55,10 +56,10 @@ Always ask for the phone to be unlocked on app versions that support it
 (older ones keep them one tap) and Deny stays one tap; a locked iPhone asks
 for Face ID or the passcode before any button.
 
-Notices go out only while you are away: a turn finished, a background
-session waiting on you, a plan to review, or a prompt left in the terminal
-(not sent, or not answered in time). A prompt that showed before you left
-stays silent.
+Notices go out only while you are away: a turn finished (not while a
+subagent or workflow of it still runs), a background session waiting on
+you, or a plan or a prompt left in the terminal (not sent, or not answered
+in time). A prompt that showed before you left stays silent.
 
   pushward agent install claude
   pushward agent install codex
@@ -100,11 +101,11 @@ func (f *agentFlags) register(c *cobra.Command, hook bool) {
 	if !hook {
 		return
 	}
-	fl.StringVar(&f.opts.OnTimeout, "on-timeout", d.OnTimeout, "when --max-wait passes: none (back to the terminal) or deny")
+	fl.StringVar(&f.opts.OnTimeout, "on-timeout", d.OnTimeout, "when --max-wait passes: none (back to the terminal) or deny; a plan always goes back")
 	fl.DurationVar(&f.opts.DeskIdle, "desk-idle", d.DeskIdle, "no input for this long means you are away: the keyboard and mouse on macOS and Windows, the agent's terminal on Linux and on a Mac over SSH")
 	fl.StringVar(&f.opts.Desk, "desk", d.Desk, "auto (read the idle time of the keyboard and mouse, or of the terminal), away or desk")
 	fl.StringVar(&f.opts.Notices, "notices", d.Notices, "notices (finished, waiting on you, a plan or a prompt left in the terminal): away, always or off")
-	fl.StringVar(&f.opts.Pane, "pane", d.Pane, "auto (in a Rex pane or cmux surface, a plan review goes to the phone and the answer is typed into its dialog) or off")
+	fl.StringVar(&f.opts.Pane, "pane", d.Pane, "auto (in a Rex pane or cmux surface, a plan review offers the dialog's own choices and the answer is typed into it) or off (approve or change, as in any other terminal)")
 	fl.StringVar(&f.log, "log", "", "append the log to this file instead of stderr")
 }
 
@@ -372,9 +373,9 @@ func newAgentStatusCmd(a *App) *cobra.Command {
 		Long: `Print whether a key is set and works (an organization's key does not
 work for the hooks), whether you count as at the desk right now, going by
 the PUSHWARD_AGENT_DESK and PUSHWARD_AGENT_DESK_IDLE the hook reads too,
-the Rex pane or cmux surface a plan review can be answered through, and
-which agents have the hooks. Exits 3 when the key is missing or
-refused.`,
+how a plan review is answered from the phone here, and which agents have
+the hooks, and whether an earlier version installed them. Exits 3 when the
+key is missing or refused.`,
 		Args: checkArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			w := a.Stdout
@@ -423,6 +424,9 @@ refused.`,
 					fmt.Fprintf(w, "%-8s no hooks in %s\n", ag, path)
 				default:
 					fmt.Fprintf(w, "%-8s %s in %s\n", ag, strings.Join(events, ", "), path)
+					if todo := agent.Outdated(path, ag, runtime.GOOS); todo != "" {
+						fmt.Fprintf(w, "%-8s from an earlier version: %s\n", "", todo)
+					}
 				}
 			}
 			return keyErr
@@ -466,24 +470,27 @@ func deskState(ctx context.Context, opts agent.Options, optsErr error, idle agen
 	return fmt.Sprintf("away (idle %s): prompts go to the phone", d.Round(time.Second))
 }
 
-// paneState says which terminal pane the hook finds and whether a plan
-// review can be answered from the phone. The hook also checks that the pane
-// runs its agent, which only it can tell.
+// paneState says which terminal pane the hook finds, and with that how a plan
+// review is answered from the phone. The hook also checks that the pane runs
+// its agent, which only it can tell.
 func paneState(opts agent.Options, optsErr error, p pane.Pane, err error) string {
-	const no = "plan reviews stay in the terminal"
+	const (
+		stay = "plan reviews stay in the terminal"
+		hook = "a plan can be approved or sent back from the phone while you are away"
+	)
 	switch {
 	case optsErr != nil:
-		return fmt.Sprintf("%v: %s", optsErr, no)
+		return fmt.Sprintf("%v: %s", optsErr, stay)
+	case opts.Notices == "off":
+		return "notices are off (PUSHWARD_AGENT_NOTICES=off): " + stay
 	case opts.Pane == "off":
-		return "off (PUSHWARD_AGENT_PANE=off): " + no
-	case p != nil && opts.Notices == "off":
-		return p.String() + ", but notices are off (PUSHWARD_AGENT_NOTICES=off): " + no
+		return "off (PUSHWARD_AGENT_PANE=off): " + hook
 	case p != nil:
-		return p.String() + ": a plan review can be answered from the phone while you are away"
+		return p.String() + ": a plan review's own choices can be answered from the phone while you are away"
 	case errors.Is(err, pane.ErrNoRexCLI):
-		return "a Rex block, but no rex CLI on PATH or in the Rex app: " + no
+		return "a Rex block, but no rex CLI on PATH or in the Rex app: " + hook
 	}
-	return "no Rex pane or cmux surface: " + no
+	return "no Rex pane or cmux surface: " + hook
 }
 
 func newAgentTestCmd(a *App) *cobra.Command {

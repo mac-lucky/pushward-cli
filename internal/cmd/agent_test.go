@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -381,10 +382,28 @@ func TestAgentStatus(t *testing.T) {
 	if r.code != 0 {
 		t.Fatalf("exit %d: %s", r.code, r.stderr)
 	}
-	for _, want := range []string{"key      from $PUSHWARD_API_TOKEN, works", "desk     ", "pane     no Rex pane or cmux surface: plan reviews stay in the terminal\n", "claude   no hooks in", "codex    PermissionRequest, Stop in"} {
+	for _, want := range []string{"key      from $PUSHWARD_API_TOKEN, works", "desk     ", "pane     no Rex pane or cmux surface: a plan can be approved or sent back from the phone while you are away\n", "claude   no hooks in", "codex    PermissionRequest, Stop in"} {
 		if !strings.Contains(r.stdout, want) {
 			t.Errorf("status lacks %q:\n%s", want, r.stdout)
 		}
+	}
+	// Hooks of an earlier version are named, with what to run.
+	if strings.Contains(r.stdout, "from an earlier version") {
+		t.Errorf("a fresh install counts as old:\n%s", r.stdout)
+	}
+	if r = runCLI(t, srv, nil, "", "agent", "install", "claude"); r.code != 0 {
+		t.Fatalf("install: %s", r.stderr)
+	}
+	settings := filepath.Join(dir, "claude", "settings.json")
+	b, err := os.ReadFile(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settings, bytes.Replace(b, []byte("AskUserQuestion|ExitPlanMode"), []byte("AskUserQuestion"), 1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r = runCLI(t, srv, nil, "", "agent", "status"); !strings.Contains(r.stdout, "from an earlier version: run pushward agent install claude again\n") {
+		t.Errorf("old hooks:\n%s", r.stdout)
 	}
 	// The desk line follows what the hook reads from the environment.
 	for _, c := range []struct{ name, value, want string }{
@@ -392,7 +411,7 @@ func TestAgentStatus(t *testing.T) {
 		{"PUSHWARD_AGENT_DESK", "desk", "desk     at the desk (PUSHWARD_AGENT_DESK=desk): prompts stay in the terminal"},
 		{"PUSHWARD_AGENT_DESK", "sofa", "desk     --desk: want one of"},
 		{"PUSHWARD_AGENT_DESK_IDLE", "a while", "desk     PUSHWARD_AGENT_DESK_IDLE: "},
-		{"PUSHWARD_AGENT_PANE", "off", "pane     off (PUSHWARD_AGENT_PANE=off): plan reviews stay in the terminal"},
+		{"PUSHWARD_AGENT_PANE", "off", "pane     off (PUSHWARD_AGENT_PANE=off): a plan can be approved or sent back from the phone while you are away"},
 		{"PUSHWARD_AGENT_PANE", "on", "pane     --pane: want one of [auto off], got \"on\": plan reviews stay in the terminal"},
 	} {
 		if r = runCLI(t, srv, map[string]string{c.name: c.value}, "", "agent", "status"); !strings.Contains(r.stdout, c.want) {
@@ -446,8 +465,8 @@ func TestAgentDeskState(t *testing.T) {
 	}
 }
 
-// The pane line names the pane the hook would find, and says when a plan
-// review cannot be answered from the phone.
+// The pane line names the pane the hook would find, and says how a plan
+// review is answered from the phone, or that it is not.
 func TestAgentPaneState(t *testing.T) {
 	rex := pane.System{
 		Getenv:   func(k string) string { return map[string]string{"REX_BLOCK": "block:0001"}[k] },
@@ -466,10 +485,10 @@ func TestAgentPaneState(t *testing.T) {
 		err  error
 		want string
 	}{
-		{agent.DefaultOptions(), p, nil, "Rex block block:0001: a plan review can be answered from the phone while you are away"},
-		{notices, p, nil, "Rex block block:0001, but notices are off (PUSHWARD_AGENT_NOTICES=off): plan reviews stay in the terminal"},
-		{agent.DefaultOptions(), nil, pane.ErrNoRexCLI, "a Rex block, but no rex CLI on PATH or in the Rex app: plan reviews stay in the terminal"},
-		{agent.DefaultOptions(), nil, nil, "no Rex pane or cmux surface: plan reviews stay in the terminal"},
+		{agent.DefaultOptions(), p, nil, "Rex block block:0001: a plan review's own choices can be answered from the phone while you are away"},
+		{notices, p, nil, "notices are off (PUSHWARD_AGENT_NOTICES=off): plan reviews stay in the terminal"},
+		{agent.DefaultOptions(), nil, pane.ErrNoRexCLI, "a Rex block, but no rex CLI on PATH or in the Rex app: a plan can be approved or sent back from the phone while you are away"},
+		{agent.DefaultOptions(), nil, nil, "no Rex pane or cmux surface: a plan can be approved or sent back from the phone while you are away"},
 	} {
 		if got := paneState(c.opts, nil, c.p, c.err); got != c.want {
 			t.Errorf("paneState = %q, want %q", got, c.want)

@@ -155,7 +155,7 @@ func TestInstallClaude(t *testing.T) {
     ],
     "PreToolUse": [
       {
-        "matcher": "AskUserQuestion",
+        "matcher": "AskUserQuestion|ExitPlanMode",
         "hooks": [
           {
             "type": "command",
@@ -464,6 +464,46 @@ func TestInstallUpdatesTheOldMatcher(t *testing.T) {
 	}
 }
 
+// The hooks of 1.22 and before name AskUserQuestion alone: they are reported
+// as outdated, and install adds the plan to them.
+func TestInstallAddsThePlanToTheQuestions(t *testing.T) {
+	path := writeSettings(t, "{}\n")
+	if todo := Outdated(path, Claude, "darwin"); todo != "" {
+		t.Errorf("no hooks count as outdated: %s", todo)
+	}
+	install(t, path, Claude, claudeExe)
+	current := read(t, path)
+	if todo := Outdated(path, Claude, "darwin"); todo != "" {
+		t.Errorf("a fresh install counts as outdated: %s", todo)
+	}
+	old := strings.Replace(current, `"AskUserQuestion|ExitPlanMode"`, `"AskUserQuestion"`, 1)
+	if old == current {
+		t.Fatal("no matcher to age")
+	}
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if todo := Outdated(path, Claude, "darwin"); todo != "run pushward agent install claude again" {
+		t.Errorf("the old matcher: %q", todo)
+	}
+	// Another hook in the entry may rely on its matcher, so install leaves it
+	// and only the user can change it.
+	at := strings.Index(old, `"AskUserQuestion"`)
+	shared := old[:at] + strings.Replace(old[at:], `"hooks": [`, `"hooks": [{"type": "command", "command": "~/bin/q.sh"},`, 1)
+	if err := os.WriteFile(path, []byte(shared), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if todo := Outdated(path, Claude, "darwin"); !strings.HasPrefix(todo, `set the PreToolUse matcher to "AskUserQuestion|ExitPlanMode" by hand`) {
+		t.Errorf("a shared entry: %q", todo)
+	}
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if install(t, path, Claude, claudeExe); read(t, path) != current {
+		t.Errorf("after install:\n%s", read(t, path))
+	}
+}
+
 // A hook of ours the user runs through another command keeps their command:
 // install does not put the bare one back in its place.
 func TestInstallKeepsAWrappedCommand(t *testing.T) {
@@ -553,11 +593,11 @@ func TestInstallKeepsTheLayout(t *testing.T) {
 			got := read(t, path)
 			switch name {
 			case "four spaces":
-				if !strings.Contains(got, "\n"+strings.Repeat(" ", 16)+"\"matcher\": \"AskUserQuestion\",\n") {
+				if !strings.Contains(got, "\n"+strings.Repeat(" ", 16)+"\"matcher\": \"AskUserQuestion|ExitPlanMode\",\n") {
 					t.Errorf("not four spaces:\n%s", got)
 				}
 			case "tabs":
-				if !strings.Contains(got, "\n\t\t\t\t\"matcher\": \"AskUserQuestion\",\n") {
+				if !strings.Contains(got, "\n\t\t\t\t\"matcher\": \"AskUserQuestion|ExitPlanMode\",\n") {
 					t.Errorf("not tabs:\n%s", got)
 				}
 			case "one line":

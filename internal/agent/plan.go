@@ -1,11 +1,15 @@
 package agent
 
-// Claude Code's plan review, answered from the phone. The plan dialog takes
-// no decision from a hook, so when the agent runs in a Rex or cmux pane the
-// hook reads the dialog's own choices off the pane, asks them on the phone,
-// and types the answer into the dialog. Claude Code draws the dialog while
-// its PermissionRequest hook runs and takes keys there meanwhile; the hook
-// then returns nothing.
+// Claude Code's plan review, answered from the phone, in one of two ways.
+//
+// In a Rex or cmux pane the hook reads the dialog's own choices off the
+// pane, asks them on the phone, and types the answer into the dialog
+// (planReview): that offers every choice, such as going on in auto mode.
+// Claude Code draws the dialog while its PermissionRequest hook runs and
+// takes keys there meanwhile; the hook then returns nothing.
+//
+// In any other terminal the PreToolUse hook asks before there is a dialog
+// (planAsk), and its decision approves the plan or sends it back.
 
 import (
 	"context"
@@ -33,6 +37,58 @@ const (
 	// planWaiting is the notice for a plan left in the terminal.
 	planWaiting = "A plan is waiting for your review in the terminal"
 )
+
+// approval is what planAsk asks: the dialog's choices a hook can give. The
+// last one sends the plan back, with what the user typed.
+var approval = pane.Dialog{
+	Choices:  []pane.Choice{{Key: "1", Label: "Yes, approve the plan"}, {Key: "2", Label: "Tell Claude what to change"}},
+	Feedback: 1,
+}
+
+const (
+	planSentBack = "The user reviewed the plan on their phone and wants it changed before you start: "
+	planKept     = "The user reviewed the plan on their phone and wants to keep planning. They gave no reason: ask them what to change, and do not present the plan again before they answer."
+)
+
+// planAsk answers a plan review from PreToolUse, before Claude Code draws
+// its dialog. It returns nil, which leaves the plan to the dialog and to
+// planReview, in a pane that runs this agent, at the desk, with notices off,
+// and whenever nobody answered. So does a call that asks no person: one with
+// no plan or out of plan mode, or one of an agent inside the session, whose
+// lead decides.
+func (r *Runner) planAsk(ctx context.Context, in Input) []byte {
+	plan := in.plan()
+	if strings.TrimSpace(plan.Text) == "" || in.PermissionMode != "plan" || in.AgentID != "" {
+		return nil
+	}
+	if r.Opts.Notices == "off" || !r.attended(Claude) || r.atDesk(ctx) || r.inPane(ctx) {
+		return nil
+	}
+	replies, out := r.newAsk(Claude, in).run(ctx, []round{planRound(plan.Text, approval)})
+	if out != answered {
+		return nil
+	}
+	switch row, text := planChoice(approval, replies[0]); {
+	case row == 0:
+		return encode(hookOutput{preToolUseOutput{HookEventName: "PreToolUse", PermissionDecision: "allow", UpdatedInput: in.ToolInput}})
+	case row != approval.Feedback:
+		return nil
+	case strings.TrimSpace(text) == "":
+		return preToolUseDenied(planKept)
+	default:
+		return preToolUseDenied(planSentBack + text)
+	}
+}
+
+// inPane reports whether planReview can answer in the pane the agent runs
+// in.
+func (r *Runner) inPane(ctx context.Context) bool {
+	if r.Opts.Pane == "off" || r.Pane == nil {
+		return false
+	}
+	p := r.Pane()
+	return p != nil && p.Verify(ctx) == nil
+}
 
 // plan reads ExitPlanMode's tool input.
 func (in Input) plan() pane.Plan {

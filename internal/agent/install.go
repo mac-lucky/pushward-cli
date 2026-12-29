@@ -150,7 +150,9 @@ func entries(agent Agent, maxWait time.Duration, goos string) []entry {
 	status := waitingStatus(goos)
 	return []entry{
 		{event: "PermissionRequest", matcher: "*", timeout: wait, status: status},
-		{event: "PreToolUse", matcher: "AskUserQuestion", timeout: wait, status: status},
+		// ExitPlanMode by its name: with no hook that names it, /plan may show
+		// the plan in a sidebar, which calls no tool and asks no hook.
+		{event: "PreToolUse", matcher: "AskUserQuestion|ExitPlanMode", timeout: wait, status: status, was: []string{"AskUserQuestion"}},
 		// Not idle_prompt: it comes about a minute after Stop with the same
 		// collapse id, and its generic text would replace the finished notice.
 		{event: "Notification", matcher: "agent_needs_input|permission_prompt", async: true, was: []string{"agent_needs_input", "idle_prompt|agent_needs_input"}},
@@ -457,21 +459,9 @@ func PlanInstall(path string, agent Agent, exe string, maxWait time.Duration, go
 // version wrote the entry's current one. A group that also holds someone
 // else's handler keeps its matcher, which that handler may rely on.
 func rematch(groups []json.RawMessage, agent Agent, e entry) ([]json.RawMessage, error) {
-	if len(e.was) == 0 {
-		return groups, nil
-	}
 	for i, g := range groups {
-		obj, err := parseObject(g)
-		if err != nil {
-			continue
-		}
-		var matcher string
-		if raw, ok := obj.get("matcher"); !ok || json.Unmarshal(raw, &matcher) != nil || !slices.Contains(e.was, matcher) {
-			continue
-		}
-		raw, _ := obj.get("hooks")
-		handlers, err := array(raw)
-		if err != nil || len(handlers) == 0 || slices.ContainsFunc(handlers, func(h json.RawMessage) bool { return !ours(h, agent) }) {
+		obj, shared := oldGroup(g, agent, e)
+		if obj == nil || shared {
 			continue
 		}
 		m, err := marshal(e.matcher)
@@ -484,6 +474,53 @@ func rematch(groups []json.RawMessage, agent Agent, e entry) ([]json.RawMessage,
 		}
 	}
 	return groups, nil
+}
+
+// oldGroup returns the group g when it holds a handler of ours under a
+// matcher an earlier version wrote, nil otherwise, and whether someone else's
+// handler shares it.
+func oldGroup(g json.RawMessage, agent Agent, e entry) (obj *object, shared bool) {
+	obj, err := parseObject(g)
+	if err != nil {
+		return nil, false
+	}
+	var matcher string
+	if raw, ok := obj.get("matcher"); !ok || json.Unmarshal(raw, &matcher) != nil || !slices.Contains(e.was, matcher) {
+		return nil, false
+	}
+	raw, _ := obj.get("hooks")
+	handlers, err := array(raw)
+	if err != nil || !slices.ContainsFunc(handlers, func(h json.RawMessage) bool { return ours(h, agent) }) {
+		return nil, false
+	}
+	return obj, slices.ContainsFunc(handlers, func(h json.RawMessage) bool { return !ours(h, agent) })
+}
+
+// Outdated says what to do about hooks of agent's in the settings file at
+// path that an earlier version installed, "" for nothing.
+func Outdated(path string, agent Agent, goos string) string {
+	s, err := readSettings(path)
+	if err != nil {
+		return ""
+	}
+	byHand := ""
+	for _, e := range entries(agent, DefaultMaxWait, goos) {
+		raw, _ := s.hooks.get(e.event)
+		groups, err := array(raw)
+		if err != nil {
+			continue
+		}
+		for _, g := range groups {
+			switch obj, shared := oldGroup(g, agent, e); {
+			case obj == nil:
+			case shared:
+				byHand = fmt.Sprintf("set the %s matcher to %q by hand: another hook shares its entry", e.event, e.matcher)
+			default:
+				return "run pushward agent install " + string(agent) + " again"
+			}
+		}
+	}
+	return byHand
 }
 
 // PlanUninstall takes agent's hooks out of the settings file at path, and

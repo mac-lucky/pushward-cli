@@ -481,3 +481,188 @@ func TestPlanReviewLeftAsBefore(t *testing.T) {
 		})
 	}
 }
+
+// planBefore is the plan's PreToolUse input, before there is a dialog.
+var planBefore = strings.Replace(planInput, `"hook_event_name":"PermissionRequest"`, `"hook_event_name":"PreToolUse"`, 1)
+
+// hookOn runs one Claude Code hook on r in a synctest bubble.
+func hookOn(t *testing.T, r *Runner, in string) (out string) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		out = string(r.Hook(context.Background(), Claude, strings.NewReader(in)))
+	})
+	return out
+}
+
+// Outside a pane the plan is asked before Claude Code draws its dialog, and
+// approving it lets the call go on with the input as it came.
+func TestPlanApprovedWithNoPane(t *testing.T) {
+	f := newFakeAPI()
+	f.cardAnswer = answerCard("p1", 40*time.Second)
+	in, err := readInput(strings.NewReader(planBefore))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","updatedInput":` + string(in.ToolInput) + `}}` + "\n"
+	if out := hookOn(t, planRunner(f, away(), nil), planBefore); out != want {
+		t.Fatalf("stdout\n got  %s\n want %s", out, want)
+	}
+	steps := f.steps()
+	if len(steps) != 1 || steps[0]["state"] != "Add the pane support" {
+		t.Fatalf("card updates %+v", steps)
+	}
+	// Approving asks for an unlock; sending it back is one tap.
+	wantOpts := `[{"authentication_required":true,"id":"p1","title":"Yes, approve the plan"},{"id":"p2","title":"Tell Claude what to c..."}]`
+	if got := mustJSON(t, steps[0]["options"]); got != wantOpts {
+		t.Errorf("options\n got  %s\n want %s", got, wantOpts)
+	}
+	if len(f.notifs) != 0 {
+		t.Errorf("notifications %+v", f.notifs)
+	}
+}
+
+// Sent back, the plan is refused with what the user typed, or with word that
+// they typed nothing.
+func TestPlanSentBackWithNoPane(t *testing.T) {
+	f := newFakeAPI()
+	f.notifAnswer = func(int, map[string]any) (string, string, time.Duration) {
+		return "other", "Name it plan2.txt", 10 * time.Second
+	}
+	o := away()
+	o.Via = "notification"
+	if out, want := hookOn(t, planRunner(f, o, nil), planBefore), string(preToolUseDenied(planSentBack+"Name it plan2.txt")); out != want {
+		t.Errorf("stdout\n got  %s\n want %s", out, want)
+	}
+	f = newFakeAPI()
+	f.cardAnswer = answerCard("p2", 10*time.Second)
+	if out, want := hookOn(t, planRunner(f, away(), nil), planBefore), string(preToolUseDenied(planKept)); out != want {
+		t.Errorf("stdout\n got  %s\n want %s", out, want)
+	}
+}
+
+// A plan whose dialog can be answered in its pane is left to it, and so is
+// one nobody is asked about here. Nothing is sent and nothing decided.
+func TestPlanLeftToItsDialog(t *testing.T) {
+	edit := func(old, with string) string {
+		in := strings.Replace(planBefore, old, with, 1)
+		if in == planBefore {
+			t.Fatalf("no %q to edit", old)
+		}
+		return in
+	}
+	for name, c := range map[string]struct {
+		in   string
+		opts func(*Options)
+		pane pane.Pane
+		env  string
+	}{
+		"a pane that runs the agent": {pane: panetest.Default()},
+		"at the desk":                {opts: func(o *Options) { o.Desk = "desk" }},
+		"notices off":                {opts: func(o *Options) { o.Notices = "off" }},
+		"nobody attends":             {env: "0"},
+		"not in plan mode":           {in: edit(`"permission_mode":"plan"`, `"permission_mode":"auto"`)},
+		"a teammate's":               {in: edit(`"cwd":`, `"agent_id":"a1","cwd":`)},
+		"no plan":                    {in: `{"session_id":"s","permission_mode":"plan","hook_event_name":"PreToolUse","tool_name":"ExitPlanMode","tool_input":{}}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeAPI()
+			f.cardAnswer = answerCard("p1", time.Second)
+			o := away()
+			if c.opts != nil {
+				c.opts(&o)
+			}
+			r := planRunner(f, o, c.pane)
+			r.Getenv = func(string) string { return c.env }
+			in := c.in
+			if in == "" {
+				in = planBefore
+			}
+			if out := hookOn(t, r, in); out != "" || len(f.calls) != 0 {
+				t.Errorf("stdout %q, calls %+v", out, f.calls)
+			}
+		})
+	}
+}
+
+// A pane that does not run this agent (tmux or ssh in it) and one left alone
+// with --pane off are asked as anywhere else.
+func TestPlanAskedWhenThePaneIsNoUse(t *testing.T) {
+	for name, set := range map[string]func(*Runner, *panetest.Pane){
+		"another program in front": func(_ *Runner, p *panetest.Pane) { p.VerifyErr = errors.New("not the agent") },
+		"--pane off":               func(r *Runner, _ *panetest.Pane) { r.Opts.Pane = "off" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeAPI()
+			f.cardAnswer = answerCard("p1", time.Second)
+			p := panetest.Default()
+			r := planRunner(f, away(), p)
+			set(r, p)
+			if out := hookOn(t, r, planBefore); !strings.Contains(out, `"permissionDecision":"allow"`) {
+				t.Errorf("stdout %q", out)
+			}
+			if k := p.Keys(); len(k) != 0 {
+				t.Errorf("keys %q", k)
+			}
+		})
+	}
+}
+
+// With no answer in time the hook decides nothing, --on-timeout deny
+// included: the dialog comes up, and its own hook sends the notice.
+func TestPlanUnansweredGoesToItsDialog(t *testing.T) {
+	f := newFakeAPI()
+	o := away()
+	o.OnTimeout = "deny"
+	r := planRunner(f, o, nil)
+	if out := hookOn(t, r, planBefore); out != "" {
+		t.Errorf("stdout %q", out)
+	}
+	if n := len(f.notices()); n != 0 {
+		t.Errorf("%d notices before the dialog", n)
+	}
+	if out := hookOn(t, r, planInput); out != "" {
+		t.Errorf("stdout %q", out)
+	}
+	if n := f.notices(); len(n) != 1 || n[0]["body"] != planWaiting {
+		t.Errorf("notices %+v", n)
+	}
+}
+
+// Coming back to the computer takes the plan off the phone and leaves it to
+// the dialog, and so does Claude Code ending the hook.
+func TestPlanHandedBack(t *testing.T) {
+	for name, back := range map[string]bool{"back at the desk": true, "the hook is ended": false} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeAPI()
+			o := away()
+			if back {
+				o.Desk = "auto"
+			}
+			r := planRunner(f, o, nil)
+			var out string
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				if back {
+					r.Idle = func(context.Context) (time.Duration, error) {
+						if time.Since(start) < 30*time.Second {
+							return time.Hour, nil
+						}
+						return 0, nil
+					}
+				}
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				if !back {
+					time.AfterFunc(30*time.Second, cancel)
+				}
+				out = string(r.Hook(ctx, Claude, strings.NewReader(planBefore)))
+				if took := time.Since(start); took > time.Minute {
+					t.Errorf("handed back after %s", took)
+				}
+			})
+			if out != "" || !f.ended() || len(f.notices()) != 0 {
+				t.Errorf("stdout %q, card ended %v, notices %+v", out, f.ended(), f.notices())
+			}
+		})
+	}
+}

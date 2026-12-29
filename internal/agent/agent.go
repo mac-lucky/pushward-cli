@@ -61,8 +61,9 @@ type Options struct {
 	Via string
 	// Notices is away (only when away from the desk), always or off.
 	Notices string
-	// Pane is auto (in a Rex pane or cmux surface, a plan review goes to
-	// the phone and the answer is typed into its dialog) or off.
+	// Pane is auto (in a Rex pane or cmux surface, a plan review's own
+	// choices go to the phone and the answer is typed into its dialog) or
+	// off (the pane is left alone, and the plan is asked as anywhere else).
 	Pane string
 }
 
@@ -191,8 +192,13 @@ func (r *Runner) Hook(ctx context.Context, agent Agent, stdin io.Reader) []byte 
 	case "PermissionRequest":
 		return r.permission(ctx, agent, in)
 	case "PreToolUse":
-		if agent == Claude && in.ToolName == "AskUserQuestion" {
-			return r.questions(ctx, in)
+		if agent == Claude {
+			switch in.ToolName {
+			case "AskUserQuestion":
+				return r.questions(ctx, in)
+			case "ExitPlanMode":
+				return r.planAsk(ctx, in)
+			}
 		}
 	case "Notification":
 		if agent == Claude {
