@@ -24,6 +24,14 @@ type Input struct {
 	SessionID string `json:"session_id"`
 	Cwd       string `json:"cwd"`
 	Event     string `json:"hook_event_name"`
+	// PermissionMode is the session's mode; "plan" while Claude plans.
+	PermissionMode string `json:"permission_mode"`
+	// AgentID is set in one of Claude's subagents or teammates.
+	AgentID string `json:"agent_id"`
+
+	// Codex's: the turn, and the session's rollout file.
+	TurnID     string `json:"turn_id"`
+	Transcript string `json:"transcript_path"`
 
 	// PermissionRequest and PreToolUse.
 	ToolName  string          `json:"tool_name"`
@@ -38,6 +46,13 @@ type Input struct {
 
 	// Stop, on both agents; null on Codex when there is none.
 	LastAssistantMessage *string `json:"last_assistant_message"`
+	// Claude's Stop: what the session left running.
+	BackgroundTasks []backgroundTask `json:"background_tasks"`
+}
+
+// backgroundTask is one task still running when a turn ends.
+type backgroundTask struct {
+	Type string `json:"type"`
 }
 
 func readInput(r io.Reader) (Input, error) {

@@ -40,6 +40,12 @@ func (r *Runner) permission(ctx context.Context, agent Agent, in Input) []byte {
 			return nil
 		}
 	}
+	if agent == Codex && in.autoReviewed() {
+		// Codex asks its hooks before its own reviewer: an answer from the
+		// phone would hold up what the reviewer settles by itself.
+		r.logf("%s: Codex reviews this turn's approvals itself, nothing sent", in.slug())
+		return nil
+	}
 	if r.atDesk(ctx) {
 		return nil
 	}
